@@ -73,8 +73,23 @@ limitations under the License.
                 keymap: $modifier_keys
             };
 
+            // SpaceMouse: the viewer connects to the local SpaceMouse driver,
+            // spacenav-ws on Linux, as Onshape's 3Dconnexion client does. The
+            // core builds the viewer, so it is given one that connects itself.
+            // `?spacemouse=0` in the address turns it off, and
+            // `?spacemouse=wss://host:port/` dials a driver elsewhere.
+            const spaceMouse = new URLSearchParams(location.search).get("spacemouse");
+            class PageViewer extends Viewer {
+                constructor(...args) {
+                    super(...args);
+                    if (spaceMouse !== "0") {
+                        this.setSpaceMouse(true, spaceMouse ? { url: spaceMouse } : {});
+                    }
+                }
+            }
+
             const page = createPage({
-                Viewer,
+                Viewer: PageViewer,
                 Display,
                 Timer,
                 send,
