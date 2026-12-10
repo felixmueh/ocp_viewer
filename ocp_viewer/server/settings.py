@@ -142,9 +142,12 @@ DEFAULTS = {
     "python_enumeration": True,
 }
 
-# Not settings: where to listen, and how the page should behave if the server
-# goes away. They are read straight off the params and never reach the viewer.
-NOT_VIEWER_SETTINGS = ("port", "host", "create_configfile", "max_reconnect_attempts")
+# Not settings: where to listen, how the page should behave if the server goes
+# away, and what its browser tab is called. They are read straight off the
+# params and never reach the viewer. The title has no config file entry on
+# purpose: the file is shared by every viewer, and a title is there to tell one
+# viewer from another.
+NOT_VIEWER_SETTINGS = ("port", "host", "create_configfile", "max_reconnect_attempts", "title")
 
 
 def write_config_file():

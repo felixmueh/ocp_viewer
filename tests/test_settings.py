@@ -63,8 +63,10 @@ def test_a_2_9_0_file_without_the_alt_key_gets_one(config_file):
 
 
 def test_server_parameters_never_reach_the_viewer_config():
-    config = resolve({"port": 4242, "host": "0.0.0.0", "create_configfile": True, "max_reconnect_attempts": 7})
-    for key in ("port", "host", "create_configfile", "max_reconnect_attempts"):
+    config = resolve(
+        {"port": 4242, "host": "0.0.0.0", "create_configfile": True, "max_reconnect_attempts": 7, "title": "cad"}
+    )
+    for key in ("port", "host", "create_configfile", "max_reconnect_attempts", "title"):
         assert key not in config
 
 
