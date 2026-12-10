@@ -38,6 +38,7 @@ class Viewer:
         self.host = params.get("host", "127.0.0.1")
         self.port = params.get("port", 3939)
         self.max_reconnect_attempts = params.get("max_reconnect_attempts")
+        self.title = params.get("title", "OCP Viewer")
 
         self.config = resolve(params)
         self.status = {}
