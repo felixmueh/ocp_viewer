@@ -88,13 +88,15 @@ def test_a_model_and_a_config_reach_the_browser_byte_for_byte(standalone):
         assert browser.recv(timeout=5) == config.decode("utf-8")
 
 
-def test_without_a_browser_a_model_is_dropped_and_said_so(standalone, capsys):
+def test_without_a_browser_what_no_page_would_draw_is_dropped_and_said_so(standalone, capsys):
+    # A model with parts is kept for the next page instead (test_replay.py);
+    # one without, and a config with no model to apply to, draw nothing.
     r = standalone()
     r.python("D", {"type": "data"})
     r.python("S", {"type": "ui"})
     time.sleep(0.2)
-    assert capsys.readouterr().out.count("No browser registered") == 2
-    assert r.viewer.splash is True, "a model nobody saw does not take the splash down"
+    assert capsys.readouterr().out.count("No browser registered. Please open") == 2
+    assert r.viewer.splash is True, "a model no page would draw does not take the splash down"
 
 
 def test_the_latest_registered_page_is_the_browser(standalone):
