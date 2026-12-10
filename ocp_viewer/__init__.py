@@ -51,6 +51,7 @@ from ocp_viewer_core.selectors import (
 from ocp_viewer_core.tessellator import ImageFace
 
 from ._version import __version__
+from .annotations import Dim, Highlight, Label
 from .comms import *
 from .config import *
 from .show import *
@@ -65,8 +66,11 @@ __all__ = [
     "Camera",
     "Collapse",
     "ColorMap",
+    "Dim",
     "GoldenRatioColormap",
+    "Highlight",
     "ImageFace",
+    "Label",
     "ListedColorMap",
     "Render",
     "SeededColormap",

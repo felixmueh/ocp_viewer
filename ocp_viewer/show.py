@@ -24,8 +24,9 @@ The same file, the same names and the same reasoning as ocp_vscode's show.py.
 # limitations under the License.
 #
 
-from ocp_viewer_core.show import Viewer, ignore_camera_warnings, none_filter
+from ocp_viewer_core.show import ignore_camera_warnings, none_filter
 
+from ocp_viewer.annotations import AnnotatingViewer, with_annotations
 from ocp_viewer.config import config
 
 __all__ = [
@@ -49,9 +50,12 @@ __all__ = [
 
 # `None` is the handle type: the browser hands nothing back, so `show` returns
 # None here.
-viewer = Viewer[None](config)
+viewer = AnnotatingViewer(config)
 
-show = viewer.show
+# The one exception to "bound methods and nothing else": `show` takes the
+# annotation keywords (dims, labels, highlight, ...) on top of the core's, and
+# hands the rest through. Its signature is the core's plus those, for help().
+show = with_annotations(viewer)
 show_object = viewer.show_object
 show_objects = viewer.show_objects
 show_all = viewer.show_all

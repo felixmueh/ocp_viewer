@@ -1,0 +1,429 @@
+"""Annotations: dimensions, labels and highlighted edges and faces over a model.
+
+They travel with the model, as `annotations` on the root of the shapes tree,
+and three-cad-viewer draws them: dimensions and labels in a 2D overlay with a
+constant size on screen, over the model and never clipped; highlights as thick
+lines and tinted faces in 3D, clipped like the model, with a faint copy of
+the edges where the model hides them or a clip plane cut them away. A
+screenshot carries them.
+
+The common case is one call:
+
+    show(part, dims=[((0, 0, 5), (40, 0, 5))],
+         labels=[((20, 10, 5), "arm plate")],
+         highlight=[edge])
+
+Entries can be plain tuples, as above, or `Dim`, `Label` and `Highlight` for
+the less common options: a text of one's own, a colour, an offset dimension
+line, a leader line.
+"""
+
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#    http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+
+from __future__ import annotations
+
+import functools
+import inspect
+import math
+from collections.abc import Iterable
+from dataclasses import dataclass
+from typing import Any
+
+from ocp_viewer_core.show import Viewer
+
+__all__ = ["Dim", "Highlight", "Label", "encode_annotations"]
+
+# A leader of `Label(..., leader=True)`: the plate this many pixels right and up
+DEFAULT_LEADER = (40.0, 40.0)
+
+
+@dataclass
+class Dim:
+    """A linear dimension from `a` to `b`, in model coordinates (mm).
+
+    `text` replaces the measured length (`12.10`); `offset` moves the dimension
+    line by a vector, with extension lines from the measured points.
+    """
+
+    a: Any
+    b: Any
+    text: str | None = None
+    color: Any = None
+    offset: Any = None
+
+
+@dataclass
+class Label:
+    """A text on a plate at `at`.
+
+    `leader` puts the plate away from `at` with a line to it: True for the
+    default offset, `(dx, dy)` for an offset in screen pixels (y up), or a
+    model point `(x, y, z)` for where the plate goes.
+    """
+
+    at: Any
+    text: str
+    color: Any = None
+    leader: Any = None
+
+
+@dataclass
+class Highlight:
+    """Edges, faces or whole shapes drawn thick and coloured over the model.
+
+    `obj` is a build123d (or OCP) shape or a list of them: edges and wires
+    become thick lines; faces become tinted faces with their edges; solids
+    their edges. `width` is the line width in pixels.
+    """
+
+    obj: Any
+    color: Any = None
+    width: float | None = None
+    opacity: float | None = None
+
+
+# ---------------------------------------------------------------- conversion
+
+
+def _point(p) -> list[float]:
+    """A point as three floats: a tuple, a build123d Vector or Vertex, or OCP gp_Pnt."""
+    if hasattr(p, "X") and not callable(p.X):  # build123d Vector, Vertex
+        return [float(p.X), float(p.Y), float(p.Z)]
+    if hasattr(p, "X") and callable(p.X):  # gp_Pnt, gp_Vec
+        return [float(p.X()), float(p.Y()), float(p.Z())]
+    values = [float(v) for v in p]
+    if len(values) == 2:
+        values.append(0.0)
+    if len(values) != 3:
+        raise ValueError(f"annotations: a point needs 3 coordinates, got {p!r}")
+    return values
+
+
+def _color(c) -> str | None:
+    """A colour three.js reads: CSS names and #hex pass, RGB tuples become hex."""
+    if c is None:
+        return None
+    if isinstance(c, str):
+        return c
+    values = [float(v) for v in c][:3]
+    if all(v <= 1.0 for v in values):
+        values = [v * 255 for v in values]
+    return "#" + "".join(f"{max(0, min(255, round(v))):02x}" for v in values)
+
+
+def _number(length: float) -> str:
+    return f"{length:.2f}"
+
+
+def _dim(d) -> dict:
+    if not isinstance(d, Dim):
+        if isinstance(d, dict):
+            d = Dim(**d)
+        else:
+            d = Dim(*d)
+    a, b = _point(d.a), _point(d.b)
+    text = d.text if d.text is not None else _number(math.dist(a, b))
+    out: dict[str, Any] = {"a": a, "b": b, "text": str(text)}
+    if d.color is not None:
+        out["color"] = _color(d.color)
+    if d.offset is not None:
+        out["offset"] = _point(d.offset)
+    return out
+
+
+def _label(lb) -> dict:
+    if not isinstance(lb, Label):
+        if isinstance(lb, dict):
+            lb = Label(**lb)
+        else:
+            lb = Label(*lb)
+    out: dict[str, Any] = {"at": _point(lb.at), "text": str(lb.text)}
+    if lb.color is not None:
+        out["color"] = _color(lb.color)
+    leader = lb.leader
+    if leader is True:
+        out["leader"] = list(DEFAULT_LEADER)
+    elif leader is not None and leader is not False:
+        values = list(leader) if not hasattr(leader, "X") else _point(leader)
+        out["leader"] = (
+            [float(v) for v in values] if len(values) == 2 else _point(values)
+        )
+    return out
+
+
+def _wrapped(obj):
+    """The OCP shape of a build123d or cadquery object, or the object itself."""
+    return getattr(obj, "wrapped", obj)
+
+
+def _explore(shape, kind):
+    """The distinct edges or faces of a shape."""
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE  # ty: ignore[unresolved-import]
+    from OCP.TopExp import TopExp_Explorer  # ty: ignore[unresolved-import]
+    from OCP.TopoDS import TopoDS
+    from OCP.TopTools import TopTools_ShapeMapHasher  # ty: ignore[unresolved-import]
+
+    hasher = TopTools_ShapeMapHasher()
+    # OCP 7 names the static downcasts Edge_s and Face_s, OCP 8 Edge and Face
+    name = "Edge" if kind == "edge" else "Face"
+    cast = getattr(TopoDS, name + "_s", None) or getattr(TopoDS, name)
+    seen: dict[int, list] = {}
+    found = []
+    explorer = TopExp_Explorer(shape, TopAbs_EDGE if kind == "edge" else TopAbs_FACE)
+    while explorer.More():
+        current = explorer.Current()
+        bucket = seen.setdefault(hasher(current), [])
+        if not any(current.IsSame(other) for other in bucket):
+            bucket.append(current)
+            found.append(cast(current))
+        explorer.Next()
+    return found
+
+
+def _size(shape) -> float:
+    from OCP.Bnd import Bnd_Box  # ty: ignore[unresolved-import]
+    from OCP.BRepBndLib import BRepBndLib  # ty: ignore[unresolved-import]
+
+    box = Bnd_Box()
+    BRepBndLib.Add_s(shape, box)
+    if box.IsVoid():
+        return 1.0
+    lo, hi = box.CornerMin(), box.CornerMax()
+    return max(lo.Distance(hi), 1e-6)
+
+
+def _edge_segments(edges, deflection) -> list[float]:
+    from OCP.BRep import BRep_Tool  # ty: ignore[unresolved-import]
+    from ocp_tessellate.tessellator import discretize_edge
+
+    flat: list[float] = []
+    for edge in edges:
+        if BRep_Tool.Degenerated_s(edge):
+            continue
+        for p0, p1 in discretize_edge(edge, deflection):
+            flat.extend((float(p0[0]), float(p0[1]), float(p0[2])))
+            flat.extend((float(p1[0]), float(p1[1]), float(p1[2])))
+    return flat
+
+
+def _face_mesh(faces, deflection) -> tuple[list[float], list[int]]:
+    from OCP.BRep import BRep_Tool  # ty: ignore[unresolved-import]
+    from OCP.BRepMesh import BRepMesh_IncrementalMesh  # ty: ignore[unresolved-import]
+    from OCP.TopAbs import TopAbs_REVERSED  # ty: ignore[unresolved-import]
+    from OCP.TopLoc import TopLoc_Location  # ty: ignore[unresolved-import]
+
+    vertices: list[float] = []
+    triangles: list[int] = []
+    for face in faces:
+        BRepMesh_IncrementalMesh(face, deflection, False, 0.3, True)
+        loc = TopLoc_Location()
+        poly = BRep_Tool.Triangulation_s(face, loc)
+        if poly is None:
+            continue
+        trsf = loc.Transformation()
+        offset = len(vertices) // 3
+        for i in range(1, poly.NbNodes() + 1):
+            p = poly.Node(i).Transformed(trsf)
+            vertices.extend((p.X(), p.Y(), p.Z()))
+        reverse = face.Orientation() == TopAbs_REVERSED
+        for i in range(1, poly.NbTriangles() + 1):
+            a, b, c = poly.Triangle(i).Get()
+            if reverse:
+                b, c = c, b
+            triangles.extend((offset + a - 1, offset + b - 1, offset + c - 1))
+    return vertices, triangles
+
+
+def _flatten(obj) -> list:
+    if isinstance(obj, (list, tuple)) or (
+        isinstance(obj, Iterable) and not hasattr(obj, "wrapped")
+    ):
+        return [shape for item in obj for shape in _flatten(item)]
+    return [obj]
+
+
+def _highlight(h) -> tuple[list[dict], list[dict]]:
+    """The edge and face entries of one highlight."""
+    if not isinstance(h, Highlight):
+        if isinstance(h, dict):
+            h = Highlight(**h)
+        elif isinstance(h, tuple) and len(h) >= 2 and isinstance(h[1], (str, tuple)):
+            h = Highlight(*h)
+        else:
+            h = Highlight(h)
+
+    color = _color(h.color)
+    edges, faces = [], []
+    for obj in _flatten(h.obj):
+        shape = _wrapped(obj)
+        kind = shape.ShapeType().name  # TopAbs_EDGE, ...
+        # fine enough for a close-up: a polygon shows only when zoomed far in
+        deflection = _size(shape) / 3000
+        if kind in ("TopAbs_EDGE", "TopAbs_WIRE"):
+            edges.append((_explore(shape, "edge"), deflection))
+        elif kind in ("TopAbs_FACE", "TopAbs_SHELL"):
+            faces.append((_explore(shape, "face"), deflection))
+            edges.append((_explore(shape, "edge"), deflection))
+        else:
+            # a solid or a compound: its edges
+            edges.append((_explore(shape, "edge"), deflection))
+
+    edge_entries = []
+    for shape_edges, deflection in edges:
+        segments = _edge_segments(shape_edges, deflection)
+        if segments:
+            entry: dict[str, Any] = {"segments": segments}
+            if color is not None:
+                entry["color"] = color
+            if h.width is not None:
+                entry["width"] = float(h.width)
+            edge_entries.append(entry)
+    face_entries = []
+    for shape_faces, deflection in faces:
+        vertices, triangles = _face_mesh(shape_faces, deflection)
+        if triangles:
+            entry = {"vertices": vertices, "triangles": triangles}
+            if color is not None:
+                entry["color"] = color
+            if h.opacity is not None:
+                entry["opacity"] = float(h.opacity)
+            face_entries.append(entry)
+    return edge_entries, face_entries
+
+
+def encode_annotations(
+    dims=None, labels=None, highlight=None, caption=None, scale_bar=None, text_scale=None
+) -> dict | None:
+    """The `annotations` entry of a model, or None when there is nothing to draw."""
+    out: dict[str, Any] = {}
+    if dims:
+        out["dims"] = [_dim(d) for d in _entries(dims, Dim)]
+    if labels:
+        out["labels"] = [_label(lb) for lb in _entries(labels, Label)]
+    if highlight is not None:
+        edges, faces = [], []
+        for h in _entries(highlight, Highlight):
+            e, f = _highlight(h)
+            edges += e
+            faces += f
+        if edges:
+            out["edges"] = edges
+        if faces:
+            out["faces"] = faces
+    if caption:
+        out["caption"] = str(caption)
+    if scale_bar:
+        out["scale_bar"] = True
+    if text_scale is not None:
+        out["text_scale"] = float(text_scale)
+    return out or None
+
+
+def _entries(value, cls) -> list:
+    """A list of entries, also when a single one was given."""
+    if isinstance(value, (cls, dict)):
+        return [value]
+    if cls is Highlight:
+        # one shape, or one (shape, colour) pair
+        if hasattr(value, "wrapped"):
+            return [value]
+        if isinstance(value, tuple) and len(value) == 2 and isinstance(value[1], str):
+            return [value]
+        return list(value) if isinstance(value, (list, tuple)) else [value]
+    # one (a, b) or (at, text) pair rather than a list of them
+    if isinstance(value, (list, tuple)) and len(value) >= 2 and _is_point(value[0]):
+        return [value]
+    return list(value)
+
+
+def _is_point(p) -> bool:
+    if hasattr(p, "X"):
+        return True
+    return (
+        isinstance(p, (list, tuple))
+        and len(p) in (2, 3)
+        and all(isinstance(v, (int, float)) for v in p)
+    )
+
+
+# ------------------------------------------------------------- the show hook
+
+ANNOTATION_KEYWORDS = ("dims", "labels", "highlight", "caption", "scale_bar", "text_scale")
+
+_ANNOTATION_DOC = """
+Annotations (ocp_viewer), drawn over the model and carried by screenshots:
+    dims:       Dimensions: [(a, b), (a, b, "text"), Dim(a, b, text, color, offset)];
+                a and b are points in mm, the label is the length ("12.10") unless given
+    labels:     Texts at points: [(at, "text"), Label(at, text, color, leader)];
+                leader=True or (dx, dy) pixels or a point puts the plate away, with a line
+    highlight:  Edges, faces or shapes drawn thick and coloured: [edge, (face, "red"),
+                Highlight(obj, color, width, opacity)]
+    caption:    A text in the top left corner
+    scale_bar:  Draw a scale bar in the bottom left corner (default False)
+    text_scale: Factor on the size of all annotation texts (default 1.0)
+"""
+
+
+class AnnotatingViewer(Viewer):
+    """The core's Viewer, adding the pending annotations to the model it sends.
+
+    The root of the shapes tree is where three-cad-viewer looks for them, next
+    to `materials`; nothing between here and the renderer reads that key.
+    """
+
+    _annotations: dict | None = None
+
+    def _tessellate(self, *cad_objs, **kwargs):
+        result = super()._tessellate(*cad_objs, **kwargs)
+        if self._annotations:
+            result[1]["annotations"] = self._annotations
+        return result
+
+
+def with_annotations(viewer):
+    """`viewer.show`, taking the annotation keywords too."""
+    core_show = viewer.show
+
+    @functools.wraps(core_show)
+    def show(
+        *cad_objs,
+        dims=None,
+        labels=None,
+        highlight=None,
+        caption=None,
+        scale_bar=None,
+        text_scale=None,
+        **kwargs,
+    ):
+        viewer._annotations = encode_annotations(
+            dims, labels, highlight, caption, scale_bar, text_scale
+        )
+        try:
+            return core_show(*cad_objs, **kwargs)
+        finally:
+            viewer._annotations = None
+
+    signature = inspect.signature(core_show)
+    params = list(signature.parameters.values())
+    extra = [
+        inspect.Parameter(name, inspect.Parameter.KEYWORD_ONLY, default=None)
+        for name in ANNOTATION_KEYWORDS
+    ]
+    # help() and inspect read it; a function object takes any attribute
+    show.__signature__ = signature.replace(  # ty: ignore[unresolved-attribute]
+        parameters=params + extra
+    )
+    show.__doc__ = (core_show.__doc__ or "") + _ANNOTATION_DOC
+    return show
