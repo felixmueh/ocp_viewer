@@ -1,0 +1,148 @@
+"""The last scene Python showed, kept for a page that connects later.
+
+The server used to relay and forget: a model shown while no page was connected
+was dropped, and a page that connected afterwards - a first open, a reload, a
+second tab - drew the logo until the next `show()`. A `Scene` is what such a
+page is owed: the messages that put the current picture on screen, replayed to
+it when it registers.
+
+Only the last scene is kept, never a history, so memory stays at one model:
+
+- a model (`D`, type `data`) starts a new scene and drops everything before it;
+- a clear (`D`, type `clear`) is a scene of its own, so a cleared viewer stays
+  cleared on reload instead of coming back with the logo;
+- the `ui` configs (`S`) after the model are kept as one config, each key with
+  its last value;
+- an animation (`D`, type `animation`) after the model is kept, the last one.
+
+Annotations (dims, labels, highlights, caption) travel inside the model message,
+and so does the view the show asked for (camera, clipping, tab), so they need
+nothing of their own here.
+
+The messages are kept as the strings Python sent: the page gets exactly the
+bytes it would have got, and nothing is re-encoded unless it has to change (see
+`_for_a_new_page`). They are decoded once, to learn their type; a model's JSON
+is mostly base64 strings, which decode at memory speed.
+
+Not kept, deliberately: screenshots and the backend's answers, which are
+questions and answers rather than scene, and the page's own changes (a camera
+the user turned, a part hidden in the tree): those are the page's, and a replay
+shows what the last `show()` would have shown, not what the last page showed.
+"""
+
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#    http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+
+import orjson
+
+# The camera modes that carry the page's previous camera over to the new model.
+# A page that connects later has no previous camera but the logo's.
+CARRY_OVER_CAMERA = ("keep", "center")
+
+
+class Scene:
+    """What a page that connects now must be sent, as the messages that draw it."""
+
+    def __init__(self):
+        # The model message as a new page needs it, or the last clear; None
+        # while nothing has been shown since the viewer started.
+        self._base = None
+        self._has_model = False
+        # Config keys set by `ui` messages since the model, in the order they
+        # were last set, so a replay applies them in the order that won.
+        self._ui = {}
+        self._animation = None
+
+    def take_data(self, payload):
+        """Keep a `D` message if it changes the scene; whether it was kept."""
+        message = _decode(payload)
+        kind = message.get("type") if isinstance(message, dict) else None
+
+        if kind == "data":
+            # The page draws a model only when it has parts and ignores any
+            # other `data` message, so such a message must not replace the
+            # model the page still shows.
+            data = message.get("data")
+            shapes = data.get("shapes") if isinstance(data, dict) else None
+            if not (isinstance(shapes, dict) and shapes.get("parts")):
+                return False
+            self._base = _for_a_new_page(payload, message)
+            self._has_model = True
+            self._ui = {}
+            self._animation = None
+            return True
+
+        if kind == "clear":
+            self._base = payload
+            self._has_model = False
+            self._ui = {}
+            self._animation = None
+            return True
+
+        if kind == "animation" and self._has_model:
+            self._animation = payload
+            return True
+        return False
+
+    def take_config(self, payload):
+        """Keep an `S` message's settings if there is a model to apply them to; whether it was kept.
+
+        The page refuses a `ui` config while the logo or nothing is on screen,
+        so one sent then has no part in the scene.
+        """
+        message = _decode(payload)
+        if not (self._has_model and isinstance(message, dict) and message.get("type") == "ui"):
+            return False
+        for key, value in (message.get("config") or {}).items():
+            # Moved to the end, so a selection made after a clearSelection is
+            # replayed after it too.
+            self._ui.pop(key, None)
+            self._ui[key] = value
+        return True
+
+    def messages(self):
+        """The messages to send a page that has just registered, in order."""
+        if self._base is None:
+            return []
+        replay = [self._base]
+        if self._ui:
+            replay.append(orjson.dumps({"type": "ui", "config": self._ui}).decode("utf-8"))
+        if self._animation is not None:
+            replay.append(self._animation)
+        # TODO: a `set_relative_time` command after the animation is not kept,
+        # so a replayed animation starts from its beginning.
+        return replay
+
+
+def _decode(payload):
+    try:
+        return orjson.loads(payload)
+    except orjson.JSONDecodeError:
+        return None
+
+
+def _for_a_new_page(payload, message):
+    """The model message as a page that connects later needs it.
+
+    Unchanged, except for one key. A show that keeps the camera (`keep`, the
+    default for every show after the first, or `center`) means the camera of the
+    page it was sent to. A page that connects later has only the logo's camera,
+    and keeping that turns the model to the logo's odd angle; it gets a reset
+    instead, the view a first show gets. A camera the show set explicitly
+    (position, target, ...) is in the config either way and still applies.
+    """
+    config = message.get("config")
+    if not (isinstance(config, dict) and config.get("resetCamera") in CARRY_OVER_CAMERA):
+        return payload
+    return orjson.dumps({**message, "config": {**config, "resetCamera": "reset"}}).decode("utf-8")
