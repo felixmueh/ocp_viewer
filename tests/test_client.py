@@ -34,8 +34,10 @@ def test_the_star_import_is_exactly_all():
 
 
 def test_the_show_family_is_bound_to_the_one_viewer():
-    for name in ("show", "show_object", "show_objects", "show_all", "show_clear", "save_screenshot"):
+    for name in ("show_object", "show_objects", "show_all", "show_clear", "save_screenshot"):
         assert getattr(ocp_viewer, name).__self__ is viewer
+    # `show` wraps the bound method, to take the annotation keywords
+    assert ocp_viewer.show.__wrapped__.__self__ is viewer
     assert Animation is ocp_viewer.Animation
     assert viewer.config is config
     assert config.session is session
