@@ -24,6 +24,7 @@ whole web server, and there is no framework in front of it.
 #
 
 import email.utils
+import html
 import json
 import mimetypes
 from http import HTTPStatus
@@ -135,11 +136,13 @@ def _page(viewer, request):
     address, _, port = request.headers.get("Host", "").partition(":")
 
     # Every placeholder is a JSON literal, so the page reads a value of the
-    # right type and no quoting is done by hand. The one exception is the
-    # reconnect limit: absent, it is left to comms.js's own default rather than
-    # repeated here.
+    # right type and no quoting is done by hand. Two exceptions: the reconnect
+    # limit, which absent is left to comms.js's own default rather than
+    # repeated here, and the title, which is HTML text in <title> rather than
+    # script, so it is escaped for HTML.
     attempts = viewer.max_reconnect_attempts
     values = {
+        "title": html.escape(viewer.title),
         "ws_host": json.dumps(address),
         "ws_port": json.dumps(port),
         "max_retries": "undefined" if attempts is None else json.dumps(attempts),

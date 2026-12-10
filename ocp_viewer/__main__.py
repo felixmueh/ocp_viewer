@@ -79,6 +79,13 @@ def track_param(ctx, param, value):
     callback=track_param,
 )
 @click.option(
+    "--title",
+    type=click.STRING,
+    default=None,
+    help="The page's title, shown in the browser tab, to tell viewers on several ports apart (default: 'OCP Viewer')",
+    callback=track_param,
+)
+@click.option(
     "--debug",
     is_flag=True,
     help="Show debugging information",

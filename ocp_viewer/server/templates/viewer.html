@@ -19,15 +19,16 @@ limitations under the License.
 
 <!-- The standalone viewer's page, filled in by the server (pages.py). The
      placeholders are Python's string.Template: a dollar sign followed by a
-     name, and every one of them is substituted with a JSON literal. A literal
-     dollar sign anywhere in this file must be doubled.
+     name, and every one of them in the script is substituted with a JSON
+     literal ($title is escaped HTML text). A literal dollar sign anywhere in
+     this file must be doubled.
 
      ocp_vscode's webview is a separate page in that project, and is static:
      what it cannot know arrives in a message rather than a template. -->
 <html>
     <head>
         <meta charset="utf-8" />
-        <title>OCP Viewer</title>
+        <title>$title</title>
         <link rel="icon" type="image/png" href="static/icon/ocp-eye.png" />
         <link rel="stylesheet" href="./static/css/three-cad-viewer.css" />
         <script type="module" src="static/js/three-cad-viewer.esm.js"></script>

@@ -104,6 +104,12 @@ def test_the_reconnect_limit_is_rendered_when_given_and_left_to_the_page_otherwi
     assert 'new Comms("127.0.0.1", "3939", undefined)' in rendered(Viewer({}))
 
 
+def test_the_tab_title_is_the_given_one_escaped_or_the_default():
+    assert "<title>OCP Viewer</title>" in rendered(Viewer({}))
+    assert "<title>caro_tisch</title>" in rendered(Viewer({"title": "caro_tisch"}))
+    assert "<title>a &lt;b&gt; &amp; c</title>" in rendered(Viewer({"title": "a <b> & c"}))
+
+
 def test_a_query_string_does_not_change_the_route():
     assert pages.respond(Viewer({}), request("/viewer?x=1")).status_code == 200
 
