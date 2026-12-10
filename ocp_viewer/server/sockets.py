@@ -5,9 +5,10 @@ config and commands; the browser sends back what the user did to the viewer.
 The first byte says which, and this is the only place that knows the encoding -
 everything above it works in objects.
 
-Relaying is deliberately done without decoding: a model is large, the browser
-wants exactly the bytes Python sent, and parsing it here would cost a copy of
-the whole thing to learn nothing.
+Relaying is deliberately done without re-encoding: a model is large, and the
+browser wants exactly the bytes Python sent. Models and configs are decoded
+only after they are relayed, by the `Scene` that keeps the last one for a page
+that registers later (`scene.py`).
 """
 
 #
@@ -69,8 +70,7 @@ def handle(viewer, ws):
             elif kind == UPDATE:
                 _update(viewer, ws, payload)
             elif kind == LISTEN:
-                viewer.browser = ws
-                print("Info: Browser as viewer client registered")
+                _register(viewer, ws)
             elif kind == BACKEND:
                 viewer.backend.handle_event(orjson.loads(payload)["model"], MessageType.DATA)
                 ws.send(orjson.dumps({"ok": True}))
@@ -82,18 +82,41 @@ def handle(viewer, ws):
             viewer.browser = None
 
 
-def _to_browser(viewer, payload):
-    """Relay a message from Python to the browser, exactly as it arrived."""
+def _to_browser(viewer, payload, warn=True):
+    """Relay a message from Python to the browser, exactly as it arrived.
+
+    `warn=False` leaves saying that no browser is registered to the caller.
+    """
     if viewer.browser is None:
-        viewer.no_browser()
+        if warn:
+            viewer.no_browser()
         return False
     try:
         viewer.browser.send(payload)
     except ConnectionClosed:
         viewer.browser = None
-        viewer.no_browser()
+        if warn:
+            viewer.no_browser()
         return False
     return True
+
+
+def _to_browser_and_scene(viewer, payload, take):
+    """Relay a message that may change the scene, and keep it if it does.
+
+    One step under the scene lock, so a page registering meanwhile gets the
+    scene before or after this message, never the older scene after it. Returns
+    (relayed, kept).
+    """
+    with viewer.scene_lock:
+        relayed = _to_browser(viewer, payload, warn=False)
+        kept = take(payload)
+    if not relayed:
+        if kept:
+            print("Info: No browser registered; the scene is kept for the next page that opens")
+        else:
+            viewer.no_browser()
+    return relayed, kept
 
 
 def _command(viewer, ws, payload):
@@ -121,11 +144,33 @@ def _command(viewer, ws, payload):
         _to_browser(viewer, payload)
 
 
+def _register(viewer, ws):
+    """Make `ws` the browser, and send it the scene the last `show()` left.
+
+    A first open, a reload and a second tab all register like this, and each
+    would otherwise draw the logo until the next `show()`.
+
+    The replay relies on the page drawing its logo first: the template draws it
+    on `load`, which fires right after the module that opens the websocket has
+    run, and so before the socket can open (measured with a local page: the
+    first message ~100 ms after `load`). A scene that arrived earlier would be
+    drawn over by the logo.
+    """
+    with viewer.scene_lock:
+        viewer.browser = ws
+        print("Info: Browser as viewer client registered")
+        for message in viewer.scene.messages():
+            ws.send(message)
+
+
 def _model(viewer, ws, payload):
     viewer.python = ws
     viewer.log("Received a new model")
-    if _to_browser(viewer, payload):
-        # The logo is on screen until the first model that is not it.
+    relayed, kept = _to_browser_and_scene(viewer, payload, viewer.scene.take_data)
+    if relayed or kept:
+        # The logo is on screen until the first model that is not it. A model
+        # or clear kept with no page open counts too: it is what every page
+        # that opens from now on is sent, over the logo.
         viewer.splash = False
         # The page forgets the last pick with a new model (ocp-viewer-core
         # js/src/page.js, `delete status.lastPick`), and its next report simply
@@ -137,7 +182,8 @@ def _model(viewer, ws, payload):
 def _config(viewer, ws, payload):
     viewer.python = ws
     viewer.log("Received a config")
-    if _to_browser(viewer, payload):
+    relayed, _kept = _to_browser_and_scene(viewer, payload, viewer.scene.take_config)
+    if relayed:
         viewer.log("Posted config to view")
 
 

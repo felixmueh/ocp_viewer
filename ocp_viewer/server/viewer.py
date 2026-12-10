@@ -26,6 +26,7 @@ import threading
 
 from ocp_viewer_core.backend import ViewerBackend
 
+from .scene import Scene
 from .settings import resolve
 
 
@@ -51,6 +52,14 @@ class Viewer:
         # True until the first real model arrives, which is what tells the
         # config call that the logo is still on screen.
         self.splash = True
+
+        # The last scene Python showed, for a page that registers later. The
+        # lock makes keeping a message and relaying it one step, and so is
+        # registering a page and replaying the scene to it: otherwise a model
+        # arriving while a page registers could reach it before the older
+        # scene being replayed, and be replaced by it.
+        self.scene = Scene()
+        self.scene_lock = threading.Lock()
 
         # The files Python asked screenshots for and the page has not answered
         # yet, one entry per request. A list, because two requests for one file
