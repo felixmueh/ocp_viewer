@@ -31,12 +31,14 @@ limitations under the License.
         <title>$title</title>
         <link rel="icon" type="image/png" href="static/icon/ocp-eye.png" />
         <link rel="stylesheet" href="./static/css/three-cad-viewer.css" />
+        <link rel="stylesheet" href="./static/css/tab-strip.css" />
         <script type="module" src="static/js/three-cad-viewer.esm.js"></script>
         <script type="module" srv="static/js/comms.js"></script>
         <script type="module">
             import { Viewer, Display, Timer } from "./static/js/three-cad-viewer.esm.js";
             import { createPage } from "./static/js/ocp-viewer-core/index.js";
             import { Comms } from "./static/js/comms.js";
+            import { createTabStrip } from "./static/js/tab-strip.js";
 
             // The page is ocp-viewer-core's, the same one ocp_vscode's webview
             // builds. What is left here is how this host starts: the settings
@@ -89,11 +91,30 @@ limitations under the License.
                 }
             }
 
+            // The tab strip above the viewer (static/js/tab-strip.js), drawn
+            // from the server's `tabs` messages. The viewer gets the window
+            // less the strip: below the container only the body's margin,
+            // which is the same as the one above the strip.
+            const tabsElement = document.getElementById("ocp_tabs");
+            const dark =
+                settings.theme === "dark" ||
+                (settings.theme === "browser" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+            tabsElement.classList.toggle("ocp-tabs-dark", dark);
+            function getSize() {
+                const top = document.getElementById("cad_viewer").getBoundingClientRect().top;
+                const margin = tabsElement.getBoundingClientRect().top;
+                return {
+                    width: window.innerWidth,
+                    height: window.innerHeight - Math.round(top) - Math.round(margin)
+                };
+            }
+
             const page = createPage({
                 Viewer: PageViewer,
                 Display,
                 Timer,
                 send,
+                getSize,
                 theme: settings.theme,
                 overrides: {
                     display: {
@@ -112,6 +133,20 @@ limitations under the License.
                 }
             });
 
+            const tabStrip = createTabStrip({
+                element: tabsElement,
+                send: (message) => comms.sendStatus(message),
+                onResize: () => page.resize()
+            });
+            // Every message from the server arrives as a window message, and
+            // the core parses each; a model is large, so the strip looks at
+            // the start of the text before parsing its own.
+            window.addEventListener("message", (event) => {
+                if (typeof event.data === "string" && event.data.startsWith('{"type":"tabs"')) {
+                    tabStrip.handle(JSON.parse(event.data));
+                }
+            });
+
             // Shown on load rather than when told to: nothing is going to send
             // this host a splash, because it is the server.
             window.showViewer = () =>
@@ -124,6 +159,7 @@ limitations under the License.
     </head>
 
     <body style="padding: 0px; width: fit-content" onload="showViewer()">
+        <div id="ocp_tabs"></div>
         <div id="cad_viewer"></div>
     </body>
 </html>

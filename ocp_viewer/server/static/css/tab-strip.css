@@ -1,0 +1,132 @@
+/* The standalone page's tab strip (js/tab-strip.js), above the viewer. */
+
+#ocp_tabs {
+    --ocp-tab-bg: #e8e8e8;
+    --ocp-tab-fg: #333;
+    --ocp-tab-active-bg: #fff;
+    --ocp-tab-border: #c8c8c8;
+    --ocp-tab-hover-bg: #f4f4f4;
+    --ocp-tab-error: #c00;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    min-height: 24px;
+    font: 12px system-ui, sans-serif;
+    color: var(--ocp-tab-fg);
+    user-select: none;
+}
+
+.ocp-tabs-dark,
+.ocp-tab-menu.ocp-tabs-dark {
+    --ocp-tab-bg: #2a2a2a;
+    --ocp-tab-fg: #ddd;
+    --ocp-tab-active-bg: #444;
+    --ocp-tab-border: #555;
+    --ocp-tab-hover-bg: #363636;
+    --ocp-tab-error: #f66;
+}
+
+.ocp-tab {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 240px;
+    padding: 3px 4px 3px 10px;
+    border: 1px solid var(--ocp-tab-border);
+    border-bottom: none;
+    border-radius: 5px 5px 0 0;
+    background: var(--ocp-tab-bg);
+    cursor: pointer;
+}
+
+.ocp-tab:hover {
+    background: var(--ocp-tab-hover-bg);
+}
+
+.ocp-tab-active,
+.ocp-tab-active:hover {
+    background: var(--ocp-tab-active-bg);
+    font-weight: 600;
+}
+
+.ocp-tab-error .ocp-tab-label {
+    color: var(--ocp-tab-error);
+}
+
+.ocp-tab-label {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+#ocp_tabs button,
+.ocp-tab-menu button {
+    border: none;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+}
+
+.ocp-tab-close {
+    padding: 0 4px;
+    border-radius: 3px;
+    opacity: 0.6;
+}
+
+.ocp-tab-close:hover {
+    opacity: 1;
+    background: var(--ocp-tab-border) !important;
+}
+
+.ocp-tab-add {
+    padding: 0 8px;
+    font-size: 15px !important;
+}
+
+.ocp-tab-menu {
+    position: fixed;
+    z-index: 10000;
+    width: 420px;
+    padding: 6px;
+    border: 1px solid var(--ocp-tab-border, #c8c8c8);
+    border-radius: 5px;
+    background: var(--ocp-tab-active-bg, #fff);
+    color: var(--ocp-tab-fg, #333);
+    font: 12px system-ui, sans-serif;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+}
+
+.ocp-tab-menu input {
+    box-sizing: border-box;
+    width: 100%;
+    padding: 4px;
+    font: inherit;
+}
+
+.ocp-tab-recent {
+    display: flex;
+    flex-direction: column;
+    margin-top: 4px;
+}
+
+.ocp-tab-recent-item {
+    display: flex;
+    gap: 8px;
+    align-items: baseline;
+    padding: 3px 4px;
+    text-align: left;
+    border-radius: 3px;
+}
+
+.ocp-tab-recent-item:hover {
+    background: var(--ocp-tab-hover-bg, #f4f4f4) !important;
+}
+
+.ocp-tab-recent-dir {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    opacity: 0.6;
+    direction: rtl;
+}
