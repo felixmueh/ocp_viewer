@@ -93,16 +93,20 @@ limitations under the License.
 
             // The tab strip above the viewer (static/js/tab-strip.js), drawn
             // from the server's `tabs` messages. The viewer gets the window
-            // less the strip: below the container only the body's margin,
-            // which is the same as the one above the strip.
+            // less the strip and the body's margin above and below.
+            // `?tabs=0` in the address hides the strip, for a page that only
+            // takes screenshots.
             const tabsElement = document.getElementById("ocp_tabs");
+            if (new URLSearchParams(location.search).get("tabs") === "0") {
+                tabsElement.style.display = "none";
+            }
             const dark =
                 settings.theme === "dark" ||
                 (settings.theme === "browser" && window.matchMedia("(prefers-color-scheme: dark)").matches);
             tabsElement.classList.toggle("ocp-tabs-dark", dark);
             function getSize() {
                 const top = document.getElementById("cad_viewer").getBoundingClientRect().top;
-                const margin = tabsElement.getBoundingClientRect().top;
+                const margin = parseFloat(getComputedStyle(document.body).marginBottom) || 0;
                 return {
                     width: window.innerWidth,
                     height: window.innerHeight - Math.round(top) - Math.round(margin)
