@@ -110,6 +110,14 @@ export function createTabStrip({ element, send, onResize }) {
             });
             element.append(item);
         }
+        if (message.notice) {
+            // Why a file did not open; gone with the next strip
+            const notice = document.createElement("span");
+            notice.className = "ocp-tab-notice";
+            notice.textContent = message.notice;
+            notice.title = message.notice;
+            element.append(notice);
+        }
         const recent = message.recent ?? [];
         element.append(button("ocp-tab-add", "+", "Open a 3D file", (event) => openMenu(event.currentTarget, recent)));
         document.title = message.title;

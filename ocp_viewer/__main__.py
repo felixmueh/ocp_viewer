@@ -358,6 +358,13 @@ def track_param(ctx, param, value):
     help="Maximum number of attempts to reconnect to the viewer server in standalone mode. Use -1 for infinite attempts (default: 300)",
     callback=track_param,
 )
+@click.option(
+    "--open",
+    "open_path",
+    type=click.Path(),
+    default=None,
+    help="Open a 3D file (STEP, STL, GLB, 3MF) in a tab of the viewer running on --port, instead of starting one",
+)
 @click.pass_context
 def main(ctx, **kwargs):
     """Write a config file, or run the viewer.
@@ -368,6 +375,15 @@ def main(ctx, **kwargs):
 
     if kwargs.get("create_configfile"):
         print(f"Created config file {write_config_file()}")
+        return
+
+    if kwargs.get("open_path"):
+        from ocp_viewer.show import open_file
+
+        try:
+            open_file(kwargs["open_path"], port=kwargs["port"])
+        except RuntimeError as ex:
+            raise click.ClickException(str(ex)) from ex
         return
 
     serve(ctx.params_set)

@@ -49,7 +49,7 @@ def test_every_viewer_option_is_a_setting():
     # `debug` is both a server option and a viewer setting. Two settings have
     # no option: the keymap, which is a dict, and new_tree_behavior, which is
     # only ever set in the file.
-    server_options = {"host", "port", "timeit", "create_configfile", "max_reconnect_attempts", "title"}
+    server_options = {"host", "port", "timeit", "create_configfile", "max_reconnect_attempts", "title", "open_path"}
     options = {p.name for p in cli.main.params} - server_options
     assert options == set(DEFAULTS) - {"modifier_keys", "new_tree_behavior"}, (
         "an option without a default, or a default without an option"

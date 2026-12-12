@@ -107,20 +107,27 @@ def _say_unrelayed(viewer, kept):
         viewer.no_browser()
 
 
-def _show_active(viewer, keep_camera):
+def show_active(viewer, keep_camera=True):
     """Send the page the active tab's scene and load its model into the backend.
 
-    Under the scene lock. Closing the last tab leaves an empty view.
+    Closing the last tab leaves an empty view.
     """
-    tab = viewer.tabs.active_tab()
-    if tab is None:
-        _to_browser(viewer, orjson.dumps({"type": "clear"}).decode("utf-8"), warn=False)
-        return
-    for message in tab.scene.messages(keep_camera=keep_camera):
-        _to_browser(viewer, message, warn=False)
-    if tab.backend is not None:
-        _load_backend(viewer, tab.backend)
-    viewer.status.pop("lastPick", None)
+    with viewer.scene_lock:
+        tab = viewer.tabs.active_tab()
+        if tab is None:
+            _to_browser(viewer, orjson.dumps({"type": "clear"}).decode("utf-8"), warn=False)
+            return
+        for message in tab.scene.messages(keep_camera=keep_camera):
+            _to_browser(viewer, message, warn=False)
+        if tab.backend is not None:
+            _load_backend(viewer, tab.backend)
+        viewer.status.pop("lastPick", None)
+
+
+def send_tabs(viewer, notice=None):
+    """Send the page the tab strip; `notice` is a message for the user, such as why a file did not open."""
+    with viewer.scene_lock:
+        _to_browser(viewer, viewer.tabs_message(notice), warn=False)
 
 
 def _load_backend(viewer, payload):
@@ -146,6 +153,13 @@ def _command(viewer, ws, payload):
         viewer.ask_screenshot(filename)
         if not _to_browser(viewer, payload):
             viewer.take_screenshot(filename)
+
+    elif isinstance(cmd, dict) and cmd.get("type") == "open":
+        # A 3D file in a tab of its own (file_tabs.py); answered once it is
+        # on screen, or with why not.
+        viewer.log("Received open command")
+        error = viewer.files.open(str(cmd.get("path", "")))
+        ws.send(orjson.dumps({"command": "open", "ok": error is None, "error": error}))
 
     elif isinstance(cmd, dict) and cmd.get("type") == "set_relative_time":
         viewer.log("Received set_relative_time command")
@@ -226,23 +240,29 @@ def _backend(viewer, ws, payload):
 
 
 def _tab(viewer, request):
-    """The page's tab strip: `{"action": "select" | "close", "id": name}`."""
+    """The page's tab strip: `{"action": "select" | "close", "id": name}` or `{"action": "open", "path": path}`."""
     action = request.get("action") if isinstance(request, dict) else None
+    if action == "open":
+        viewer.files.open_in_background(str(request.get("path", "")))
+        return
     name = request.get("id")
     with viewer.scene_lock:
         if action == "select":
             changed = viewer.tabs.select(name)
         elif action == "close":
+            tab = viewer.tabs.get(name)
             changed = viewer.tabs.close(name)
+            if tab is not None:
+                viewer.files.closed(tab)
             # The strip loses a tab even when the one on screen stays.
-            _to_browser(viewer, viewer.tabs_message(), warn=False)
+            send_tabs(viewer)
         else:
             print(f"Warning: unknown tab action {action!r}")
             return
         if changed:
-            _show_active(viewer, keep_camera=True)
+            show_active(viewer)
             if action == "select":
-                _to_browser(viewer, viewer.tabs_message(), warn=False)
+                send_tabs(viewer)
 
 
 def _decode(payload):

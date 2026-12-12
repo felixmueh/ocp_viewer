@@ -24,9 +24,13 @@ The same file, the same names and the same reasoning as ocp_vscode's show.py.
 # limitations under the License.
 #
 
+from pathlib import Path
+
+from ocp_viewer_core.comms import MessageType
 from ocp_viewer_core.show import ignore_camera_warnings, none_filter
 
 from ocp_viewer.annotations import AnnotatingViewer, with_annotations
+from ocp_viewer.comms import comms
 from ocp_viewer.config import config
 
 __all__ = [
@@ -35,6 +39,7 @@ __all__ = [
     "get_last_paths",
     "ignore_camera_warnings",
     "none_filter",
+    "open_file",
     "push_object",
     "remove_object",
     "reset_show",
@@ -69,6 +74,23 @@ get_colormap = viewer.get_colormap
 set_colormap = viewer.set_colormap
 unset_colormap = viewer.unset_colormap
 get_last_paths = viewer.get_last_paths
+
+def open_file(path, port=None):
+    """Open a 3D file (STEP, STL, GLB, 3MF) in a tab of the running viewer, and put it on screen.
+
+    The viewer reads the file itself and reloads the tab whenever the file
+    changes. A file that is open already is put on screen. Raises RuntimeError
+    with the viewer's reason when the file cannot be opened.
+    """
+    absolute = str(Path(path).expanduser().absolute())
+    # `_send` for its port argument: `send_command` has none, and a script
+    # opening a file names the viewer as `show(port=)` does.
+    answer = comms._send({"type": "open", "path": absolute}, MessageType.COMMAND, port=port)
+    if answer is None:
+        raise RuntimeError(f"No viewer answered on port {port or comms.port}")
+    if not answer.get("ok"):
+        raise RuntimeError(answer.get("error") or f"The viewer could not open {absolute}")
+
 
 # The core's Animation, bound like the show family: `Animation()` constructs
 # an animation over this viewer's last show.

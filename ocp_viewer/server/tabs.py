@@ -215,7 +215,7 @@ class Tabs:
         self.active = rest[min(index, len(rest) - 1)] if rest else None
         return True
 
-    def describe(self, viewer_title, recent=()):
+    def describe(self, viewer_title, recent=(), notice=None):
         """The `tabs` message for the page's tab strip."""
         active = self.active_tab()
         return {
@@ -234,4 +234,5 @@ class Tabs:
             "active": self.active,
             "title": active.title(viewer_title) if active is not None else viewer_title,
             "recent": [str(path) for path in recent],
+            "notice": notice,
         }

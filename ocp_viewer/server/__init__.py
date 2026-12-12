@@ -103,6 +103,9 @@ def create_server(params):
         # The default is 1 MiB, and a model is a good deal more than that.
         max_size=None,
     )
+    # The port it is bound to, which differs from the one asked for when that
+    # was 0 (any free port, as the tests ask): the file tabs show through it.
+    viewer.port = server.socket.getsockname()[1]
     return viewer, server
 
 
@@ -138,6 +141,8 @@ def serve(params):
     # the server had stopped; closing the browser's socket is what ends it.
     thread = threading.Thread(target=server.serve_forever, name="ocp-viewer-server", daemon=True)
     thread.start()
+    # The file tabs of the last run come back, through the running server.
+    viewer.files.start()
     try:
         while thread.is_alive():
             time.sleep(0.5)

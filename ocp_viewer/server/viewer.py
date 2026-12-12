@@ -27,6 +27,7 @@ import threading
 import orjson
 from ocp_viewer_core.backend import ViewerBackend
 
+from .file_tabs import FileTabs
 from .settings import resolve
 from .tabs import Tabs
 
@@ -62,9 +63,13 @@ class Viewer:
         # reach it before the older scene being replayed, and be replaced by
         # it. A tab switch holds it too.
         self.tabs = Tabs()
-        self.scene_lock = threading.Lock()
+        # Re-entrant: the file tabs send the tab strip both with and without it.
+        self.scene_lock = threading.RLock()
         # Files opened in tabs, most recent first, for the page to offer.
         self.recent = []
+        # Opens, reloads and remembers the file tabs; `start` it once the
+        # server runs.
+        self.files = FileTabs(self)
 
         # The files Python asked screenshots for and the page has not answered
         # yet, one entry per request. A list, because two requests for one file
@@ -106,9 +111,9 @@ class Viewer:
         self.config["_splash"] = self.splash
         return self.config
 
-    def tabs_message(self):
+    def tabs_message(self, notice=None):
         """The `tabs` message that draws the page's tab strip, encoded for the page."""
-        return orjson.dumps(self.tabs.describe(self.title, self.recent)).decode("utf-8")
+        return orjson.dumps(self.tabs.describe(self.title, self.recent, notice)).decode("utf-8")
 
     def record(self, changes):
         """Take the browser's report of what changed, and keep the picture."""

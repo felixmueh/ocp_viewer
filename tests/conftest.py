@@ -18,6 +18,7 @@ import pytest
 from websockets.sync.client import connect
 
 from ocp_viewer.server import create_server
+from ocp_viewer.server import file_tabs as file_tabs_module
 from ocp_viewer.server import settings as settings_module
 
 
@@ -26,6 +27,14 @@ def config_file(tmp_path, monkeypatch):
     """Where the settings module reads the user's file from: nowhere, unless a test writes one."""
     path = tmp_path / "ocpvscode_standalone"
     monkeypatch.setattr(settings_module, "CONFIG_FILE", path)
+    return path
+
+
+@pytest.fixture(autouse=True)
+def state_dir(tmp_path, monkeypatch):
+    """Where the file tabs are remembered: a temporary folder, never the developer's own."""
+    path = tmp_path / "state"
+    monkeypatch.setattr(file_tabs_module, "STATE_DIR", path)
     return path
 
 
