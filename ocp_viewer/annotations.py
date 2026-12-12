@@ -373,6 +373,10 @@ Annotations (ocp_viewer), drawn over the model and carried by screenshots:
     caption:    A text in the top left corner
     scale_bar:  Draw a scale bar in the bottom left corner (default False)
     text_scale: Factor on the size of all annotation texts (default 1.0)
+
+Tabs (ocp_viewer):
+    scene:      The viewer tab to show in, by name: created on first use and put on screen.
+                Default: the tab "show". (`tab=` above is the side panel's tab.)
 """
 
 
@@ -384,11 +388,16 @@ class AnnotatingViewer(Viewer):
     """
 
     _annotations: dict | None = None
+    # The viewer tab the model goes to (server/tabs.py), carried next to the
+    # annotations; None for the default tab.
+    _scene: str | None = None
 
     def _tessellate(self, *cad_objs, **kwargs):
         result = super()._tessellate(*cad_objs, **kwargs)
         if self._annotations:
             result[1]["annotations"] = self._annotations
+        if self._scene:
+            result[1]["scene"] = self._scene
         return result
 
 
@@ -405,21 +414,26 @@ def with_annotations(viewer):
         caption=None,
         scale_bar=None,
         text_scale=None,
+        scene=None,
         **kwargs,
     ):
+        if scene is not None and not (isinstance(scene, str) and scene != ""):
+            raise ValueError(f"scene= names a viewer tab and must be a non-empty string, not {scene!r}")
         viewer._annotations = encode_annotations(
             dims, labels, highlight, caption, scale_bar, text_scale
         )
+        viewer._scene = scene
         try:
             return core_show(*cad_objs, **kwargs)
         finally:
             viewer._annotations = None
+            viewer._scene = None
 
     signature = inspect.signature(core_show)
     params = list(signature.parameters.values())
     extra = [
         inspect.Parameter(name, inspect.Parameter.KEYWORD_ONLY, default=None)
-        for name in ANNOTATION_KEYWORDS
+        for name in (*ANNOTATION_KEYWORDS, "scene")
     ]
     # help() and inspect read it; a function object takes any attribute
     show.__signature__ = signature.replace(  # ty: ignore[unresolved-attribute]

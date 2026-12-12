@@ -70,6 +70,8 @@ def test_config_behind_a_large_model_arrives_after_it(standalone):
 
     with connect(f"ws://127.0.0.1:{PORT}", max_size=None) as browser:
         browser.send("L:{}")
+        # The tab strip comes first, on registering.
+        assert orjson.loads(browser.recv(timeout=10))["type"] == "tabs"
 
         _python_sends(b"D:" + model)
         _python_sends(b"S:" + config)

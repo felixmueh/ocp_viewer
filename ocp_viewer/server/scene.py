@@ -1,4 +1,4 @@
-"""The last scene Python showed, kept for a page that connects later.
+"""The scene of one tab, kept for a page that connects or switches to it later.
 
 The server used to relay and forget: a model shown while no page was connected
 was dropped, and a page that connected afterwards - a first open, a reload, a
@@ -64,9 +64,13 @@ class Scene:
         self._ui = {}
         self._animation = None
 
-    def take_data(self, payload):
-        """Keep a `D` message if it changes the scene; whether it was kept."""
-        message = _decode(payload)
+    def take_data(self, payload, message=None):
+        """Keep a `D` message if it changes the scene; whether it was kept.
+
+        `message` is the payload decoded, for a caller that already decoded it.
+        """
+        if message is None:
+            message = _decode(payload)
         kind = message.get("type") if isinstance(message, dict) else None
 
         if kind == "data":
@@ -95,13 +99,14 @@ class Scene:
             return True
         return False
 
-    def take_config(self, payload):
+    def take_config(self, payload, message=None):
         """Keep an `S` message's settings if there is a model to apply them to; whether it was kept.
 
         The page refuses a `ui` config while the logo or nothing is on screen,
         so one sent then has no part in the scene.
         """
-        message = _decode(payload)
+        if message is None:
+            message = _decode(payload)
         if not (self._has_model and isinstance(message, dict) and message.get("type") == "ui"):
             return False
         for key, value in (message.get("config") or {}).items():
@@ -111,11 +116,17 @@ class Scene:
             self._ui[key] = value
         return True
 
-    def messages(self):
-        """The messages to send a page that has just registered, in order."""
+    def messages(self, keep_camera=False):
+        """The messages that draw this scene, in order.
+
+        For a page that has just registered by default, which gets the camera
+        the show asked for. `keep_camera` is for a page that already shows
+        another tab's scene and switches to this one: it keeps its camera, so
+        flipping between two versions of a model shows what changed.
+        """
         if self._base is None:
             return []
-        replay = [self._base]
+        replay = [_keeping_the_camera(self._base) if keep_camera and self._has_model else self._base]
         if self._ui:
             replay.append(orjson.dumps({"type": "ui", "config": self._ui}).decode("utf-8"))
         if self._animation is not None:
@@ -123,6 +134,19 @@ class Scene:
         # TODO: a `set_relative_time` command after the animation is not kept,
         # so a replayed animation starts from its beginning.
         return replay
+
+
+# The model config's camera keys: where a show put the camera. A switch drops
+# them along with the mode, so the page's camera stays where it is.
+CAMERA_KEYS = ("position", "quaternion", "target", "zoom")
+
+
+def _keeping_the_camera(payload):
+    """The model message with the page's current camera in place of the one the show set."""
+    message = orjson.loads(payload)
+    config = {key: value for key, value in message.get("config", {}).items() if key not in CAMERA_KEYS}
+    config["resetCamera"] = "keep"
+    return orjson.dumps({**message, "config": config}).decode("utf-8")
 
 
 def _decode(payload):

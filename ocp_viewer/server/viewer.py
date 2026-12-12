@@ -24,10 +24,11 @@ server.
 
 import threading
 
+import orjson
 from ocp_viewer_core.backend import ViewerBackend
 
-from .scene import Scene
 from .settings import resolve
+from .tabs import Tabs
 
 
 class Viewer:
@@ -54,13 +55,16 @@ class Viewer:
         # config call that the logo is still on screen.
         self.splash = True
 
-        # The last scene Python showed, for a page that registers later. The
-        # lock makes keeping a message and relaying it one step, and so is
-        # registering a page and replaying the scene to it: otherwise a model
-        # arriving while a page registers could reach it before the older
-        # scene being replayed, and be replaced by it.
-        self.scene = Scene()
+        # The tabs and their scenes, for the page on screen and for a page
+        # that registers later (tabs.py). The lock makes keeping a message and
+        # relaying it one step, and so is registering a page and replaying the
+        # scene to it: otherwise a model arriving while a page registers could
+        # reach it before the older scene being replayed, and be replaced by
+        # it. A tab switch holds it too.
+        self.tabs = Tabs()
         self.scene_lock = threading.Lock()
+        # Files opened in tabs, most recent first, for the page to offer.
+        self.recent = []
 
         # The files Python asked screenshots for and the page has not answered
         # yet, one entry per request. A list, because two requests for one file
@@ -101,6 +105,10 @@ class Viewer:
         self.config = resolve(self.params)
         self.config["_splash"] = self.splash
         return self.config
+
+    def tabs_message(self):
+        """The `tabs` message that draws the page's tab strip, encoded for the page."""
+        return orjson.dumps(self.tabs.describe(self.title, self.recent)).decode("utf-8")
 
     def record(self, changes):
         """Take the browser's report of what changed, and keep the picture."""

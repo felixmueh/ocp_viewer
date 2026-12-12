@@ -72,8 +72,7 @@ def handle(viewer, ws):
             elif kind == LISTEN:
                 _register(viewer, ws)
             elif kind == BACKEND:
-                viewer.backend.handle_event(orjson.loads(payload)["model"], MessageType.DATA)
-                ws.send(orjson.dumps({"ok": True}))
+                _backend(viewer, ws, payload)
     finally:
         # A browser that went away is forgotten, so the next model says so
         # instead of failing on a dead socket. A reconnecting page registers
@@ -101,22 +100,31 @@ def _to_browser(viewer, payload, warn=True):
     return True
 
 
-def _to_browser_and_scene(viewer, payload, take):
-    """Relay a message that may change the scene, and keep it if it does.
+def _say_unrelayed(viewer, kept):
+    if kept:
+        print("Info: No browser registered; the scene is kept for the next page that opens")
+    else:
+        viewer.no_browser()
 
-    One step under the scene lock, so a page registering meanwhile gets the
-    scene before or after this message, never the older scene after it. Returns
-    (relayed, kept).
+
+def _show_active(viewer, keep_camera):
+    """Send the page the active tab's scene and load its model into the backend.
+
+    Under the scene lock. Closing the last tab leaves an empty view.
     """
-    with viewer.scene_lock:
-        relayed = _to_browser(viewer, payload, warn=False)
-        kept = take(payload)
-    if not relayed:
-        if kept:
-            print("Info: No browser registered; the scene is kept for the next page that opens")
-        else:
-            viewer.no_browser()
-    return relayed, kept
+    tab = viewer.tabs.active_tab()
+    if tab is None:
+        _to_browser(viewer, orjson.dumps({"type": "clear"}).decode("utf-8"), warn=False)
+        return
+    for message in tab.scene.messages(keep_camera=keep_camera):
+        _to_browser(viewer, message, warn=False)
+    if tab.backend is not None:
+        _load_backend(viewer, tab.backend)
+    viewer.status.pop("lastPick", None)
+
+
+def _load_backend(viewer, payload):
+    viewer.backend.handle_event(orjson.loads(payload)["model"], MessageType.DATA)
 
 
 def _command(viewer, ws, payload):
@@ -159,14 +167,28 @@ def _register(viewer, ws):
     with viewer.scene_lock:
         viewer.browser = ws
         print("Info: Browser as viewer client registered")
-        for message in viewer.scene.messages():
+        ws.send(viewer.tabs_message())
+        tab = viewer.tabs.active_tab()
+        for message in tab.scene.messages() if tab is not None else []:
             ws.send(message)
 
 
 def _model(viewer, ws, payload):
+    """A model, a clear or an animation: into its tab, and to the page if that tab is on screen.
+
+    One step under the scene lock, so a page registering meanwhile gets the
+    scene before or after this message, never the older scene after it.
+    """
     viewer.python = ws
     viewer.log("Received a new model")
-    relayed, kept = _to_browser_and_scene(viewer, payload, viewer.scene.take_data)
+    message = _decode(payload)
+    with viewer.scene_lock:
+        relay, kept, changed = viewer.tabs.take_data(payload, message)
+        relayed = relay and _to_browser(viewer, payload, warn=False)
+        if changed:
+            _to_browser(viewer, viewer.tabs_message(), warn=False)
+    if relay and not relayed:
+        _say_unrelayed(viewer, kept)
     if relayed or kept:
         # The logo is on screen until the first model that is not it. A model
         # or clear kept with no page open counts too: it is what every page
@@ -182,9 +204,52 @@ def _model(viewer, ws, payload):
 def _config(viewer, ws, payload):
     viewer.python = ws
     viewer.log("Received a config")
-    relayed, _kept = _to_browser_and_scene(viewer, payload, viewer.scene.take_config)
+    with viewer.scene_lock:
+        relayed = _to_browser(viewer, payload, warn=False)
+        kept = viewer.tabs.take_config(payload, _decode(payload))
     if relayed:
         viewer.log("Posted config to view")
+    else:
+        _say_unrelayed(viewer, kept)
+
+
+def _backend(viewer, ws, payload):
+    """The model the measure tools work on, which `show()` sends after its model message.
+
+    Loaded now when its tab is on screen, and kept with the tab for when the
+    page switches to it.
+    """
+    with viewer.scene_lock:
+        if viewer.tabs.take_backend(payload):
+            _load_backend(viewer, payload)
+    ws.send(orjson.dumps({"ok": True}))
+
+
+def _tab(viewer, request):
+    """The page's tab strip: `{"action": "select" | "close", "id": name}`."""
+    action = request.get("action") if isinstance(request, dict) else None
+    name = request.get("id")
+    with viewer.scene_lock:
+        if action == "select":
+            changed = viewer.tabs.select(name)
+        elif action == "close":
+            changed = viewer.tabs.close(name)
+            # The strip loses a tab even when the one on screen stays.
+            _to_browser(viewer, viewer.tabs_message(), warn=False)
+        else:
+            print(f"Warning: unknown tab action {action!r}")
+            return
+        if changed:
+            _show_active(viewer, keep_camera=True)
+            if action == "select":
+                _to_browser(viewer, viewer.tabs_message(), warn=False)
+
+
+def _decode(payload):
+    try:
+        return orjson.loads(payload)
+    except orjson.JSONDecodeError:
+        return None
 
 
 def _update(viewer, ws, payload):
@@ -208,6 +273,8 @@ def _update(viewer, ws, payload):
         viewer.log("[log]", message["text"])
     elif command == "started":
         viewer.log("Viewer has started")
+    elif command == "tab":
+        _tab(viewer, message.get("text"))
     else:
         changes = message["text"]
         viewer.record(changes)

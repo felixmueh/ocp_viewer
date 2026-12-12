@@ -52,9 +52,14 @@ class Running:
                 return orjson.loads(ws.recv(timeout=10))
         return None
 
-    def browser(self):
-        """A connection registered as the page registers itself, once the server has it."""
-        ws = connect(self.url, max_size=None)
+    def browser(self, tabs=False):
+        """A connection registered as the page registers itself, once the server has it.
+
+        The `tabs` messages that draw the page's tab strip are set aside in the
+        page's `.tabs`, so a test about the scene reads only the scene; with
+        `tabs=True` it reads them too.
+        """
+        ws = Page(connect(self.url, max_size=None), tabs)
         ws.send("L:{}")
         deadline = time.time() + 5
         while self.viewer.browser is None:
@@ -62,12 +67,40 @@ class Running:
             time.sleep(0.01)
         return ws
 
+
     def wait(self, predicate, timeout=5):
         """Block until the viewer satisfies `predicate` - a message handled on another thread."""
         deadline = time.time() + timeout
         while not predicate(self.viewer):
             assert time.time() < deadline, "timed out waiting on the viewer"
             time.sleep(0.01)
+
+
+class Page:
+    """A browser's connection, with the `tabs` messages kept apart unless asked for."""
+
+    def __init__(self, ws, tabs):
+        self._ws = ws
+        self._read_tabs = tabs
+        self.tabs = []
+
+    def recv(self, timeout=None):
+        deadline = None if timeout is None else time.time() + timeout
+        while True:
+            left = None if deadline is None else max(0.0, deadline - time.time())
+            message = self._ws.recv(timeout=left)
+            if self._read_tabs or not message.startswith('{"type":"tabs"'):
+                return message
+            self.tabs.append(orjson.loads(message))
+
+    def __getattr__(self, name):
+        return getattr(self._ws, name)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self._ws.close()
 
 
 @pytest.fixture
