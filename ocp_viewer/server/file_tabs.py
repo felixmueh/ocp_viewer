@@ -6,11 +6,18 @@ exactly as a script's would be, and arrives as any other model does. The tab is
 named after the path (`tabs.file_tab_name`), registered before the show so that
 the model finds a file tab waiting for it.
 
+A file tab's project is the folder name of the file's Git repository, the
+main checkout's for a file in a worktree, so a worktree's files sit with its
+project's; a file outside Git has none (the page's "other"). Opening a file
+from the page puts it on screen; opening it from Python does so only within
+the project on screen, as a show does, and otherwise marks the tab changed
+(tabs.py).
+
 A watcher looks at the open files once a second and reloads one whose size or
 modification time changed, once it has stayed the same for one look: a file
 being written is read when it is complete, not halfway. A reload does not put
-its tab on screen; a file that has gone or cannot be read keeps its last scene
-and says why in the tab strip.
+its tab on screen but marks it changed; a file that has gone or cannot be read
+keeps its last scene and says why in the tab strip.
 
 The open file tabs and the recent files are kept per port in
 `$XDG_STATE_HOME/ocp_viewer/tabs-<port>.json`, and opened again when the viewer
@@ -34,11 +41,12 @@ and only that script can show them again.
 
 import json
 import os
+import subprocess
 import threading
 from pathlib import Path
 
-from .sockets import send_tabs, show_active
-from .tabs import FILE, file_tab_name
+from .sockets import page_camera, send_tabs, show_active
+from .tabs import BY_PAGE, BY_PYTHON, FILE, file_tab_name
 
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "ocp_viewer"
 RECENT = 20
@@ -52,6 +60,31 @@ def _signature(path):
     except OSError:
         return None
     return (stat.st_mtime_ns, stat.st_size)
+
+
+def git_project(path):
+    """The project `path` belongs to: the folder name of its Git repository, or None outside Git.
+
+    A worktree shares its main checkout's `.git`, which is how its files are
+    told to be the main checkout's project. Asked of `git` rather than read
+    from `.git` files, which worktrees and submodules spell differently.
+    """
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(path.parent), "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,  # outside Git is an answer, not an error
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    lines = result.stdout.splitlines()
+    if result.returncode or len(lines) != 2:
+        return None
+    top, common = Path(lines[0]), Path(lines[1])
+    main = common.parent if common.name == ".git" else top
+    return main.name
 
 
 class FileTabs:
@@ -68,6 +101,8 @@ class FileTabs:
         self._seen = {}
         self._stop = threading.Event()
         self._watcher = None
+        # path -> its project (`git_project`), for the tab and the recent files.
+        self.projects = {}
 
     @property
     def state_file(self):
@@ -75,10 +110,12 @@ class FileTabs:
 
     # -- opening -------------------------------------------------------------
 
-    def open(self, path):
+    def open(self, path, by=BY_PYTHON):
         """Open `path` in a tab and put it on screen; None, or why it could not be opened.
 
-        A file that is open already is put on screen, and read again if it
+        `by` is who asked: `BY_PAGE` puts the tab on screen whatever its
+        project, `BY_PYTHON` only within the project on screen. A file that is
+        open already goes on screen the same way, and is read again if it
         changed meanwhile.
         """
         path = Path(os.path.expanduser(str(path))).absolute()
@@ -87,15 +124,16 @@ class FileTabs:
         with viewer.scene_lock:
             tab = viewer.tabs.get(name)
             if tab is not None and tab.scene.messages():
-                switched = viewer.tabs.select(name)
-                if switched:
-                    show_active(viewer)
-                    send_tabs(viewer)
+                if by == BY_PAGE or viewer.tabs.in_project_on_screen(tab):
+                    switched, camera = viewer.tabs.select(name, page_camera(viewer))
+                    if switched:
+                        show_active(viewer, camera)
+                        send_tabs(viewer)
                 fresh = _signature(path) == self._loaded.get(path)
                 if fresh:
                     self._remember(path)
                     return None
-        error = self._load(path, opening=True)
+        error = self._load(path, opening=by)
         if error is None:
             self._remember(path)
         return error
@@ -104,7 +142,7 @@ class FileTabs:
         """`open` on a thread of its own, for the page, whose connection must not wait on a read."""
 
         def run():
-            error = self.open(path)
+            error = self.open(path, by=BY_PAGE)
             if error is not None:
                 send_tabs(self.viewer, notice=error)
 
@@ -113,16 +151,18 @@ class FileTabs:
     def _load(self, path, opening):
         """Read `path` and show it into its tab; None, or why not.
 
-        On failure a tab being opened goes again, and an open one keeps its
-        last scene with the error on it.
+        `opening` is who opened the tab (`BY_PAGE`, `BY_PYTHON`), or None for
+        a reload or a restore. On failure a tab being opened goes again, and an
+        open one keeps its last scene with the error on it.
         """
         name = file_tab_name(path)
         viewer = self.viewer
         with self._loading:
             signature = _signature(path)
+            project = self.project_of(path)
             with viewer.scene_lock:
                 created = name not in viewer.tabs
-                tab = viewer.tabs.add(name, kind=FILE, path=path)
+                tab = viewer.tabs.add(name, kind=FILE, path=path, project=project)
                 tab.opening = opening
             error = self._read_and_show(path, name) if signature is not None else f"{path}: no such file"
             if error is None:
@@ -133,7 +173,7 @@ class FileTabs:
             with viewer.scene_lock:
                 tab = viewer.tabs.get(name)
                 if tab is not None:
-                    tab.opening = False
+                    tab.opening = None
                     if created and not tab.scene.messages():
                         viewer.tabs.close(name)
                     else:
@@ -166,9 +206,16 @@ class FileTabs:
             return f"{path}: {type(ex).__name__}: {ex}"
         return None
 
+    def project_of(self, path):
+        """`git_project(path)`, asked once per path."""
+        if path not in self.projects:
+            self.projects[path] = git_project(path)
+        return self.projects[path]
+
     # -- remembering -----------------------------------------------------------
 
     def _remember(self, path):
+        self.project_of(path)  # for the recent files' project, outside the lock
         with self.viewer.scene_lock:
             recent = [p for p in self.viewer.recent if p != path]
             self.viewer.recent = [path, *recent][:RECENT]
@@ -215,10 +262,13 @@ class FileTabs:
             state = json.loads(self.state_file.read_text())
         except (OSError, ValueError):
             return
+        recent = [Path(p) for p in state.get("recent", [])][:RECENT]
+        for path in recent:
+            self.project_of(path)
         with self.viewer.scene_lock:
-            self.viewer.recent = [Path(p) for p in state.get("recent", [])][:RECENT]
+            self.viewer.recent = recent
         for path in state.get("open", []):
-            self._load(Path(path), opening=False)
+            self._load(Path(path), opening=None)
         send_tabs(self.viewer)
 
     def _watch(self):
@@ -241,7 +291,7 @@ class FileTabs:
             if self._seen.get(path) != signature:
                 self._seen[path] = signature
                 continue
-            self._load(path, opening=False)
+            self._load(path, opening=None)
 
     def _gone(self, path):
         with self.viewer.scene_lock:

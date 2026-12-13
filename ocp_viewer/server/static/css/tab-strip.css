@@ -1,4 +1,5 @@
-/* The standalone page's tab strip (js/tab-strip.js), above the viewer. */
+/* The standalone page's tab strip (js/tab-strip.js), above the viewer: the
+   projects in a row on top, the tabs of the project on screen below. */
 
 #ocp_tabs {
     --ocp-tab-bg: #e8e8e8;
@@ -7,16 +8,61 @@
     --ocp-tab-border: #c8c8c8;
     --ocp-tab-hover-bg: #f4f4f4;
     --ocp-tab-error: #c00;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 2px;
-    min-height: 24px;
+    --ocp-tab-accent: #2a6fdb;
+    --ocp-tab-changed: #e07000;
     font: 12px system-ui, sans-serif;
     color: var(--ocp-tab-fg);
     user-select: none;
 }
 
-.ocp-tabs-dark,
+.ocp-project-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    margin-bottom: 4px;
+    border-bottom: 1px solid var(--ocp-tab-border);
+}
+
+#ocp_tabs .ocp-project {
+    padding: 3px 10px 4px;
+    border-bottom: 2px solid transparent;
+    opacity: 0.75;
+}
+
+#ocp_tabs .ocp-project:hover {
+    opacity: 1;
+    background: var(--ocp-tab-hover-bg);
+}
+
+#ocp_tabs .ocp-project-active,
+#ocp_tabs .ocp-project-active:hover {
+    opacity: 1;
+    font-weight: 600;
+    border-bottom-color: var(--ocp-tab-accent);
+    background: none;
+    cursor: default;
+}
+
+#ocp_tabs .ocp-project-changed {
+    opacity: 1;
+    color: var(--ocp-tab-changed);
+}
+
+.ocp-tab-changed-dot {
+    margin-left: 2px;
+    color: var(--ocp-tab-changed);
+    font-weight: 700;
+}
+
+.ocp-tab-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    min-height: 24px;
+}
+
+/* With the id, to outweigh the light values on #ocp_tabs above */
+#ocp_tabs.ocp-tabs-dark,
 .ocp-tab-menu.ocp-tabs-dark {
     --ocp-tab-bg: #2a2a2a;
     --ocp-tab-fg: #ddd;
@@ -24,6 +70,8 @@
     --ocp-tab-border: #555;
     --ocp-tab-hover-bg: #363636;
     --ocp-tab-error: #f66;
+    --ocp-tab-accent: #6aa0ff;
+    --ocp-tab-changed: #ffa040;
 }
 
 .ocp-tab {
@@ -108,6 +156,11 @@
     display: flex;
     flex-direction: column;
     margin-top: 4px;
+}
+
+.ocp-tab-recent-divider {
+    margin: 3px 0;
+    border-top: 1px solid var(--ocp-tab-border, #c8c8c8);
 }
 
 .ocp-tab-recent-item {

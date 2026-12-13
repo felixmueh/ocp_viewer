@@ -5,6 +5,7 @@ through `show()` sent to itself, so the canned-data stub must be off here.
 """
 
 import json
+import subprocess
 import time
 
 import build123d as bd
@@ -12,7 +13,8 @@ import orjson
 import pytest
 
 import ocp_viewer
-from ocp_viewer.server.tabs import file_tab_name
+from ocp_viewer.server.file_tabs import git_project
+from ocp_viewer.server.tabs import file_tab_name, tab_id
 
 
 @pytest.fixture(autouse=True)
@@ -68,7 +70,7 @@ def test_open_file_shows_a_step_in_a_tab_titled_with_its_path(standalone, tmp_pa
         assert strip["tabs"][0]["kind"] == "file"
         assert strip["tabs"][0]["label"] == "bracket.step"
         assert strip["title"] == str(path), "the full path, for Copy for agent"
-        assert strip["recent"] == [str(path)]
+        assert strip["recent"] == [{"path": str(path), "project": None}], "outside Git: no project"
 
 
 def test_a_file_that_cannot_be_read_says_why_and_opens_no_tab(standalone, tmp_path):
@@ -179,3 +181,96 @@ def test_the_command_line_opens_a_file_in_a_running_viewer(standalone, tmp_path)
     result = CliRunner().invoke(cli.main, ["--open", str(tmp_path / "gone.step"), "--port", str(r.port)])
     assert result.exit_code != 0
     assert "no such file" in result.output
+
+
+# --- projects ---------------------------------------------------------------
+
+
+def git_repo(folder):
+    """A Git repository with one commit, as a worktree needs."""
+    folder.mkdir(parents=True)
+    git = ["git", "-C", str(folder), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "start"], check=True)
+    return folder
+
+
+def select(page, name):
+    page.send("U:" + json.dumps({"command": "tab", "text": {"action": "select", "id": name}}))
+
+
+def test_a_files_project_is_its_git_repository_and_a_worktrees_its_main_checkout(tmp_path):
+    lamp = git_repo(tmp_path / "lamp")
+    (lamp / "cad").mkdir()
+    subprocess.run(["git", "-C", str(lamp), "worktree", "add", "-q", str(tmp_path / "lamp-wt")], check=True)
+    assert git_project(lamp / "cad" / "assembly.step") == "lamp"
+    assert git_project(tmp_path / "lamp-wt" / "assembly.step") == "lamp", "a tab inside its project, not one of its own"
+    assert git_project(tmp_path / "loose.step") is None
+    assert git_project(tmp_path / "nowhere" / "gone.step") is None
+
+
+def test_a_file_tab_and_its_recent_entry_carry_the_project(standalone, tmp_path):
+    r = standalone()
+    path = step(git_repo(tmp_path / "lamp") / "a.step", box("a"))
+    with r.browser() as page:
+        ocp_viewer.open_file(path, port=r.port)
+        next_message(page)
+        nothing_arrives(page)
+        strip = page.tabs[-1]
+        assert strip["tabs"][0]["project"] == "lamp"
+        assert strip["projects"][0]["label"] == "lamp"
+        assert strip["recent"] == [{"path": str(path), "project": "lamp"}]
+
+
+def test_a_reload_off_screen_marks_the_tab_changed_until_it_is_shown(standalone, tmp_path):
+    r = standalone()
+    path = step(tmp_path / "a.step", box("first"))
+    with r.browser() as page:
+        ocp_viewer.open_file(path, port=r.port)
+        next_message(page)
+        ocp_viewer.show(box("other"), scene="agent", port=r.port, progress=None)
+        next_message(page)
+        step(path, box("second"))
+        r.viewer.files.look()
+        r.viewer.files.look()
+        nothing_arrives(page)
+        assert r.viewer.tabs.get(file_tab_name(path)).changed
+        assert page.tabs[-1]["tabs"][0]["changed"]
+        select(page, file_tab_name(path))
+        next_message(page)
+        assert not r.viewer.tabs.get(file_tab_name(path)).changed
+
+
+def test_python_opens_a_file_of_another_project_off_screen_and_the_page_on_screen(standalone, tmp_path):
+    r = standalone()
+    path = step(git_repo(tmp_path / "lamp") / "a.step", box("a"))
+    other = step(tmp_path / "lamp" / "b.step", box("b"))
+    with r.browser() as page:
+        ocp_viewer.show(box("trolley"), scene="main", project="trolley", port=r.port, progress=None)
+        next_message(page)
+        ocp_viewer.open_file(path, port=r.port)
+        nothing_arrives(page)
+        assert r.viewer.tabs.active == tab_id("trolley", "main"), "an agent's open does not pull Felix away"
+        assert r.viewer.tabs.get(file_tab_name(path)).changed
+        ocp_viewer.open_file(path, port=r.port)  # open already: still not switched to
+        nothing_arrives(page)
+        assert r.viewer.tabs.active == tab_id("trolley", "main")
+
+        page.send("U:" + json.dumps({"command": "tab", "text": {"action": "open", "path": str(other)}}))
+        assert "b" in part_names(next_message(page)), "Felix's own open goes on screen"
+        assert r.viewer.tabs.active == file_tab_name(other)
+        ocp_viewer.open_file(path, port=r.port)  # now within the project on screen
+        assert "a" in part_names(next_message(page))
+
+
+def test_file_tabs_restored_at_start_are_not_marked_changed(standalone, tmp_path, state_dir):
+    path_a = step(tmp_path / "a.step", box("a"))
+    path_b = step(tmp_path / "b.step", box("b"))
+    r = standalone()
+    state_dir.mkdir()
+    (state_dir / f"tabs-{r.port}.json").write_text(json.dumps({"open": [str(path_a), str(path_b)], "recent": []}))
+    r.viewer.files.start()
+    r.wait(lambda v: file_tab_name(path_b) in v.tabs and v.tabs.get(file_tab_name(path_b)).scene.messages(), 30)
+    r.viewer.files.stop()
+    assert r.viewer.tabs.active == file_tab_name(path_a)
+    assert not r.viewer.tabs.get(file_tab_name(path_b)).changed

@@ -113,7 +113,8 @@ class Viewer:
 
     def tabs_message(self, notice=None):
         """The `tabs` message that draws the page's tab strip, encoded for the page."""
-        return orjson.dumps(self.tabs.describe(self.title, self.recent, notice)).decode("utf-8")
+        recent = [(path, self.files.projects.get(path)) for path in self.recent]
+        return orjson.dumps(self.tabs.describe(self.title, recent, notice)).decode("utf-8")
 
     def record(self, changes):
         """Take the browser's report of what changed, and keep the picture."""

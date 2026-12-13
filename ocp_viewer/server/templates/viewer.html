@@ -92,10 +92,11 @@ limitations under the License.
             }
 
             // The tab strip above the viewer (static/js/tab-strip.js), drawn
-            // from the server's `tabs` messages. The viewer gets the window
+            // from the server's `tabs` messages: a row of projects and a row
+            // of the tabs of the project on screen. The viewer gets the window
             // less the strip and the body's margin above and below.
-            // `?tabs=0` in the address hides the strip, for a page that only
-            // takes screenshots.
+            // `?tabs=0` in the address hides the strip, both rows, for a page
+            // that only takes screenshots.
             const tabsElement = document.getElementById("ocp_tabs");
             if (new URLSearchParams(location.search).get("tabs") === "0") {
                 tabsElement.style.display = "none";

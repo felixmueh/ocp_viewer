@@ -116,17 +116,25 @@ class Scene:
             self._ui[key] = value
         return True
 
-    def messages(self, keep_camera=False):
+    def messages(self, camera=None):
         """The messages that draw this scene, in order.
 
-        For a page that has just registered by default, which gets the camera
-        the show asked for. `keep_camera` is for a page that already shows
-        another tab's scene and switches to this one: it keeps its camera, so
-        flipping between two versions of a model shows what changed.
+        `camera` says where the page's camera goes:
+
+        - None, for a page that has just registered, or that switches to a
+          project it has not shown before: the camera the show asked for;
+        - `KEEP`, for a page that switches from another tab of the same
+          project: it keeps its camera, so flipping between two versions of a
+          model shows what changed;
+        - a camera (`CAMERA_KEYS` and their values), for a page returning to a
+          project: the camera it had when it left.
         """
         if self._base is None:
             return []
-        replay = [_keeping_the_camera(self._base) if keep_camera and self._has_model else self._base]
+        base = self._base
+        if camera is not None and self._has_model:
+            base = _with_camera(base, camera)
+        replay = [base]
         if self._ui:
             replay.append(orjson.dumps({"type": "ui", "config": self._ui}).decode("utf-8"))
         if self._animation is not None:
@@ -137,15 +145,25 @@ class Scene:
 
 
 # The model config's camera keys: where a show put the camera. A switch drops
-# them along with the mode, so the page's camera stays where it is.
+# them along with the mode, so the page's camera stays where it is or goes
+# where it was.
 CAMERA_KEYS = ("position", "quaternion", "target", "zoom")
 
+# `Scene.messages(camera=KEEP)`: the page keeps the camera it has.
+KEEP = "keep"
 
-def _keeping_the_camera(payload):
-    """The model message with the page's current camera in place of the one the show set."""
+
+def _with_camera(payload, camera):
+    """The model message with `camera` in place of the one the show set: `KEEP`, or a camera to go to."""
     message = orjson.loads(payload)
     config = {key: value for key, value in message.get("config", {}).items() if key not in CAMERA_KEYS}
-    config["resetCamera"] = "keep"
+    if camera == KEEP:
+        config["resetCamera"] = "keep"
+    else:
+        # A reset with the camera given: the renderer takes it as it is,
+        # rather than carrying over the direction of the camera before.
+        config.update({key: camera[key] for key in CAMERA_KEYS if key in camera})
+        config["resetCamera"] = "reset"
     return orjson.dumps({**message, "config": config}).decode("utf-8")
 
 

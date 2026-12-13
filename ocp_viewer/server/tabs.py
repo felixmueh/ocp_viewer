@@ -1,4 +1,4 @@
-"""The viewer's tabs: named scenes, one of them on screen.
+"""The viewer's tabs: named scenes grouped by project, one of them on screen.
 
 A viewer used to hold one scene, so every `show()` replaced what was on screen
 and a second picture needed a second viewer. Now it holds tabs, and the page
@@ -10,15 +10,37 @@ Two kinds:
 
 - a *shown* tab holds what `show()` sent. `show(..., scene="name")` names the
   tab, which is created on first use; a show without a name goes to the tab
-  `show`, so a plain `show()` behaves as it did with one scene. A show makes its
-  tab the active one: what was just shown is what the user wants to see.
+  `show`, so a plain `show()` behaves as it did with one scene.
 - a *file* tab holds a 3D file the server read itself (`files.py`), and reloads
-  when the file changes. A reload does not switch to the tab; opening it does.
+  when the file changes.
+
+Every tab belongs to a project, which the page draws as a row of its own above
+the project's tabs. A shown tab's project is what the show names
+(`show(..., project="lamp")`); a file tab's is the folder name of the file's
+Git repository (`file_tabs.py`). A tab without one is in the project None,
+which the page calls "other". Tabs are told apart by project and name, so two
+projects can each have a tab "main".
+
+What goes on screen, decided 2026-12-13: Felix works on one project at a time
+while agents show into several, and a show must not pull him away from the
+project he is looking at. So:
+
+- a show into the project on screen puts its tab on screen, as with one scene:
+  what was just shown is what the user wants to see;
+- a show into another project, and a file tab reloading off screen, only marks
+  the tab `changed`, and so its project; the mark goes when the tab is shown;
+- opening a file from the page puts it on screen whatever its project, since
+  Felix asked for it; opening one from Python goes as a show does.
+
+Each project remembers the tab it last had on screen, which the page returns
+to when its project is clicked, and the page's camera when it left, which a
+switch back to it restores. A switch within a project keeps the camera, so two
+versions can be flipped between.
 
 `show()` opens a connection per message, so a tab cannot be a property of the
-connection: the model message names it (`data.shapes.scene`), and the backend
-model that `show()` sends right after it belongs to the same tab. `ui` configs
-and clears are for the tab on screen.
+connection: the model message names it (`data.shapes.scene`, and
+`data.shapes.project`), and the backend model that `show()` sends right after
+it belongs to the same tab. `ui` configs and clears are for the tab on screen.
 
 Not thread-safe by itself: the server holds `Viewer.scene_lock` around every
 call, together with the relay that goes with it.
@@ -41,7 +63,7 @@ call, together with the relay that goes with it.
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .scene import Scene
+from .scene import KEEP, Scene
 
 # The tab a show goes to when it names none.
 DEFAULT = "show"
@@ -52,42 +74,80 @@ FILE = "file"
 # it by naming a scene like the file.
 FILE_PREFIX = "file:"
 
+# Who opened a file tab that is being read, which decides whether it goes on
+# screen: Felix from the page always, Python as a show does.
+BY_PAGE = "page"
+BY_PYTHON = "python"
+
+# The page's name for the project None.
+OTHER = "other"
+
+# Between a tab's project and its name in its id. A character no project or
+# scene name has, so ids of different tabs never meet.
+_ID_SEPARATOR = "\x1f"
+
 
 def file_tab_name(path):
     return FILE_PREFIX + str(path)
 
 
-def scene_name(message):
-    """The tab a model message names, or None for the default one."""
+def tab_id(project, name):
+    """The id of the tab `name` in `project`: the name alone for the project None, as before projects."""
+    return name if project is None else f"{project}{_ID_SEPARATOR}{name}"
+
+
+def _shapes_name(message, key):
+    """A non-empty string the model message carries at `data.shapes[key]`, or None."""
     data = message.get("data") if isinstance(message, dict) else None
     shapes = data.get("shapes") if isinstance(data, dict) else None
-    name = shapes.get("scene") if isinstance(shapes, dict) else None
+    name = shapes.get(key) if isinstance(shapes, dict) else None
     return name if isinstance(name, str) and name != "" else None
+
+
+def scene_name(message):
+    """The tab a model message names, or None for the default one."""
+    return _shapes_name(message, "scene")
+
+
+def project_name(message):
+    """The project a model message names, or None."""
+    return _shapes_name(message, "project")
 
 
 @dataclass
 class Tab:
+    # The id, `tab_id(project, name)`; the page selects and closes by it.
     name: str
     kind: str = SHOWN
     path: Path | None = None
+    project: str | None = None
+    # The name the show gave, without the project: what the strip shows.
+    shown_as: str | None = None
     scene: Scene = field(default_factory=Scene)
     # The backend message (`B`) for the scene's model, as Python sent it.
     backend: str | None = None
-    # A file tab that is being opened: its first model switches to it.
-    opening: bool = False
+    # A file tab that is being opened, `BY_PAGE` or `BY_PYTHON`: its first
+    # model may put it on screen.
+    opening: str | None = None
     # Why the file could not be read the last time, for the page to say.
     error: str | None = None
+    # A new scene arrived while another tab was on screen.
+    changed: bool = False
+    # When its scene last arrived, in models since the viewer started.
+    updated: int = 0
 
     def label(self):
-        return self.path.name if self.path is not None else self.name
+        if self.path is not None:
+            return self.path.name
+        return self.shown_as or self.name
 
     def title(self, viewer_title):
         """The page title while this tab is on screen, which Copy for agent puts in front of its line."""
         if self.path is not None:
             return _home_relative(self.path)
-        if self.name == DEFAULT:
-            return viewer_title
-        return self.name
+        if self.project is None:
+            return viewer_title if self.name == DEFAULT else self.name
+        return f"{self.project}: {self.label()}"
 
 
 def _home_relative(path):
@@ -98,7 +158,7 @@ def _home_relative(path):
 
 
 class Tabs:
-    """The tabs in order of opening, and which one is on screen."""
+    """The tabs in order of opening, which one is on screen, and what each project remembers."""
 
     def __init__(self):
         self._tabs: dict[str, Tab] = {}
@@ -106,6 +166,11 @@ class Tabs:
         # The tab of the last model message, which the backend model after it
         # belongs to.
         self._last_model: str | None = None
+        # project -> the id of its tab last on screen, and the page's camera
+        # when it last switched away from the project.
+        self._project_tab: dict[str | None, str] = {}
+        self._cameras: dict[str | None, dict] = {}
+        self._models = 0
 
     def __len__(self):
         return len(self._tabs)
@@ -122,20 +187,62 @@ class Tabs:
     def active_tab(self):
         return self._tabs.get(self.active) if self.active is not None else None
 
-    def add(self, name, kind=SHOWN, path=None):
-        """The tab called `name`, created at the end if it is new."""
+    def add(self, name, kind=SHOWN, path=None, project=None, shown_as=None):
+        """The tab with the id `name`, created at the end if it is new."""
         tab = self._tabs.get(name)
         if tab is None:
-            tab = Tab(name, kind, path)
+            tab = Tab(name, kind, path, project, shown_as)
             self._tabs[name] = tab
         return tab
+
+    # -- projects --------------------------------------------------------------
+
+    def projects(self):
+        """The projects that have tabs, in the order of their first tab; the project None last."""
+        order = list(dict.fromkeys(tab.project for tab in self._tabs.values()))
+        if None in order:
+            order.remove(None)
+            order.append(None)
+        return order
+
+    def project_tab(self, project):
+        """The tab a click on `project` goes to: the one it last had on screen, else its newest scene."""
+        name = self._project_tab.get(project)
+        if name in self._tabs and self._tabs[name].project == project:
+            return name
+        tabs = [tab for tab in self._tabs.values() if tab.project == project]
+        return max(tabs, key=lambda tab: tab.updated).name if tabs else None
+
+    def in_project_on_screen(self, tab):
+        """Whether `tab` may go on screen for a show: nothing is, or its project is."""
+        active = self.active_tab()
+        return active is None or active.project == tab.project
+
+    def _put_on_screen(self, name):
+        tab = self._tabs[name]
+        self.active = name
+        tab.changed = False
+        self._project_tab[tab.project] = name
+
+    def _camera_for(self, leaving, arriving, camera):
+        """Where the page's camera goes when it switches from `leaving` to `arriving`: see `Scene.messages`.
+
+        `camera` is the page's camera now, kept for the project it leaves.
+        """
+        if leaving is not None and leaving.project == arriving.project:
+            return KEEP
+        if leaving is not None and camera:
+            self._cameras[leaving.project] = camera
+        return self._cameras.get(arriving.project)
+
+    # -- what arrives from Python ----------------------------------------------
 
     def _unnamed_target(self):
         """The tab a message that names none is for: the one on screen, else the default one."""
         tab = self.active_tab()
         if tab is None:
-            tab = self.add(DEFAULT)
-            self.active = DEFAULT
+            tab = self.add(DEFAULT, shown_as=DEFAULT)
+            self._put_on_screen(DEFAULT)
         return tab
 
     def take_data(self, payload, message):
@@ -154,29 +261,50 @@ class Tabs:
             kept = self._unnamed_target().scene.take_data(payload, message)
             return True, kept, before != (self.names(), self.active)
 
-        name = scene_name(message) or DEFAULT
+        shown_as = scene_name(message) or DEFAULT
+        project = project_name(message)
+        name = tab_id(project, shown_as)
         tab = self._tabs.get(name)
         if tab is None:
             # Not a tab yet, and only a model with parts makes one.
             probe = Scene()
             if not probe.take_data(payload, message):
                 return self.active in (None, name), False, False
-            tab = self.add(name)
+            tab = self.add(name, project=project, shown_as=shown_as)
             tab.scene = probe
+            had_scene = False
             changed = True
         else:
+            had_scene = bool(tab.scene.messages())
             if not tab.scene.take_data(payload, message):
                 return self.active == name, False, False
             changed = False
 
+        self._models += 1
+        tab.updated = self._models
         self._last_model = name
         if tab.error is not None:
             tab.error = None
             changed = True
-        if tab.kind == SHOWN or tab.opening or self.active is None:
-            tab.opening = False
+
+        if self.active is None:
+            on_screen = True
+        elif tab.kind == FILE and tab.opening is None:
+            on_screen = False  # a reload
+        elif tab.opening == BY_PAGE:
+            on_screen = True
+        else:
+            on_screen = self.in_project_on_screen(tab)
+        # A file tab restored at start has nothing new to tell.
+        restored = tab.kind == FILE and tab.opening is None and not had_scene
+        tab.opening = None
+
+        if on_screen:
             changed = changed or self.active != name
-            self.active = name
+            self._put_on_screen(name)
+        elif name != self.active and not restored and not tab.changed:
+            tab.changed = True
+            changed = True
         return self.active == name, True, changed
 
     def take_config(self, payload, message):
@@ -193,33 +321,75 @@ class Tabs:
         tab.backend = payload
         return name == self.active
 
-    def select(self, name):
-        """Put `name` on screen; whether that changed anything."""
+    # -- what the page asks for --------------------------------------------------
+
+    def select(self, name, camera=None):
+        """Put `name` on screen: (whether that changed anything, where the page's camera goes).
+
+        `camera` is the page's camera now (`scene.CAMERA_KEYS`), remembered
+        for its project when the switch leaves it.
+        """
         if name not in self._tabs or name == self.active:
-            return False
-        self.active = name
-        return True
+            return False, None
+        view = self._camera_for(self.active_tab(), self._tabs[name], camera)
+        self._put_on_screen(name)
+        return True, view
 
     def close(self, name):
-        """Remove a tab; whether the tab on screen changed. A neighbour takes the closed active tab's place."""
+        """Remove a tab: (whether the tab on screen changed, where the page's camera goes).
+
+        A neighbour in the same project takes the closed active tab's place,
+        as in a browser; the last tab of a project gives its place to the
+        neighbouring project's tab.
+        """
         if name not in self._tabs:
-            return False
-        names = self.names()
-        index = names.index(name)
+            return False, None
+        tab = self._tabs[name]
+        row = [n for n, t in self._tabs.items() if t.project == tab.project]
+        index = row.index(name)
+        projects = self.projects()
         del self._tabs[name]
+        row.remove(name)
         if self._last_model == name:
             self._last_model = None
+        if not row:
+            # The project is gone from the strip, and what it remembered with it.
+            self._project_tab.pop(tab.project, None)
+            self._cameras.pop(tab.project, None)
         if self.active != name:
-            return False
-        rest = self.names()
-        self.active = rest[min(index, len(rest) - 1)] if rest else None
-        return True
+            return False, None
+
+        if row:
+            self._put_on_screen(row[min(index, len(row) - 1)])
+            return True, KEEP
+        rest = self.projects()
+        if not rest:
+            self.active = None
+            return True, None
+        # The project that took the closed one's place in the row, else the one before it.
+        position = projects.index(tab.project)
+        project = rest[min(position, len(rest) - 1)]
+        self._put_on_screen(self.project_tab(project))
+        return True, self._cameras.get(project)
 
     def describe(self, viewer_title, recent=(), notice=None):
-        """The `tabs` message for the page's tab strip."""
+        """The `tabs` message for the page's tab strip.
+
+        `recent` holds (path, project) pairs, most recent first.
+        """
         active = self.active_tab()
         return {
             "type": "tabs",
+            "projects": [
+                {
+                    "id": project,
+                    "label": OTHER if project is None else project,
+                    "tab": self.project_tab(project),
+                    "changed": any(t.changed for t in self._tabs.values() if t.project == project),
+                    "active": active is not None and active.project == project,
+                }
+                for project in self.projects()
+            ],
             "tabs": [
                 {
                     "id": tab.name,
@@ -227,12 +397,14 @@ class Tabs:
                     "title": tab.title(viewer_title),
                     "kind": tab.kind,
                     "path": None if tab.path is None else str(tab.path),
+                    "project": tab.project,
+                    "changed": tab.changed,
                     "error": tab.error,
                 }
                 for tab in self._tabs.values()
             ],
             "active": self.active,
             "title": active.title(viewer_title) if active is not None else viewer_title,
-            "recent": [str(path) for path in recent],
+            "recent": [{"path": str(path), "project": project} for path, project in recent],
             "notice": notice,
         }

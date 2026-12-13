@@ -79,8 +79,10 @@ def open_file(path, port=None):
     """Open a 3D file (STEP, STL, GLB, 3MF) in a tab of the running viewer, and put it on screen.
 
     The viewer reads the file itself and reloads the tab whenever the file
-    changes. A file that is open already is put on screen. Raises RuntimeError
-    with the viewer's reason when the file cannot be opened.
+    changes. The tab's project is the file's Git repository. It goes on screen,
+    as a file open already does, only while nothing or a tab of the same project
+    is on screen; otherwise it is marked changed in the tab strip. Raises
+    RuntimeError with the viewer's reason when the file cannot be opened.
     """
     absolute = str(Path(path).expanduser().absolute())
     # `_send` for its port argument: `send_command` has none, and a script

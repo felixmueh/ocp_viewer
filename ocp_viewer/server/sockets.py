@@ -31,6 +31,7 @@ import orjson
 from ocp_viewer_core.comms import MessageType
 from websockets.exceptions import ConnectionClosed
 
+from .scene import CAMERA_KEYS, KEEP
 from .screenshot import save_png_data_url
 
 # The first byte of every message. `MessageType` is the shared vocabulary; this
@@ -107,21 +108,29 @@ def _say_unrelayed(viewer, kept):
         viewer.no_browser()
 
 
-def show_active(viewer, keep_camera=True):
+def show_active(viewer, camera=KEEP):
     """Send the page the active tab's scene and load its model into the backend.
 
-    Closing the last tab leaves an empty view.
+    `camera` is where the page's camera goes (`Scene.messages`), as the switch
+    that put the tab on screen decided. Closing the last tab leaves an empty
+    view.
     """
     with viewer.scene_lock:
         tab = viewer.tabs.active_tab()
         if tab is None:
             _to_browser(viewer, orjson.dumps({"type": "clear"}).decode("utf-8"), warn=False)
             return
-        for message in tab.scene.messages(keep_camera=keep_camera):
+        for message in tab.scene.messages(camera=camera):
             _to_browser(viewer, message, warn=False)
         if tab.backend is not None:
             _load_backend(viewer, tab.backend)
         viewer.status.pop("lastPick", None)
+
+
+def page_camera(viewer):
+    """The page's camera now, from its status reports (it reports the camera on every render), or None."""
+    camera = {key: viewer.status[key] for key in CAMERA_KEYS if key in viewer.status}
+    return camera if len(camera) == len(CAMERA_KEYS) else None
 
 
 def send_tabs(viewer, notice=None):
@@ -156,7 +165,7 @@ def _command(viewer, ws, payload):
 
     elif isinstance(cmd, dict) and cmd.get("type") == "open":
         # A 3D file in a tab of its own (file_tabs.py); answered once it is
-        # on screen, or with why not.
+        # read and in its tab, or with why not.
         viewer.log("Received open command")
         error = viewer.files.open(str(cmd.get("path", "")))
         ws.send(orjson.dumps({"command": "open", "ok": error is None, "error": error}))
@@ -240,7 +249,11 @@ def _backend(viewer, ws, payload):
 
 
 def _tab(viewer, request):
-    """The page's tab strip: `{"action": "select" | "close", "id": name}` or `{"action": "open", "path": path}`."""
+    """The page's tab strip: `{"action": "select" | "close", "id": name}` or `{"action": "open", "path": path}`.
+
+    A project in the strip's top row is selected by its tab: the strip sends
+    the id the `tabs` message gave the project.
+    """
     action = request.get("action") if isinstance(request, dict) else None
     if action == "open":
         viewer.files.open_in_background(str(request.get("path", "")))
@@ -248,10 +261,10 @@ def _tab(viewer, request):
     name = request.get("id")
     with viewer.scene_lock:
         if action == "select":
-            changed = viewer.tabs.select(name)
+            changed, camera = viewer.tabs.select(name, page_camera(viewer))
         elif action == "close":
             tab = viewer.tabs.get(name)
-            changed = viewer.tabs.close(name)
+            changed, camera = viewer.tabs.close(name)
             if tab is not None:
                 viewer.files.closed(tab)
             # The strip loses a tab even when the one on screen stays.
@@ -260,7 +273,7 @@ def _tab(viewer, request):
             print(f"Warning: unknown tab action {action!r}")
             return
         if changed:
-            show_active(viewer)
+            show_active(viewer, camera)
             if action == "select":
                 send_tabs(viewer)
 
