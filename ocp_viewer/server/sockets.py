@@ -31,6 +31,7 @@ import orjson
 from ocp_viewer_core.comms import MessageType
 from websockets.exceptions import ConnectionClosed
 
+from .compare import MODES
 from .scene import CAMERA_KEYS, KEEP
 from .screenshot import save_png_data_url
 
@@ -108,19 +109,30 @@ def _say_unrelayed(viewer, kept):
         viewer.no_browser()
 
 
+def screen_scene(viewer):
+    """The scene the page draws: the active tab's, or the comparison's while compare is on; None with no tab."""
+    tab = viewer.tabs.active_tab()
+    if tab is None:
+        return None
+    if viewer.compare.mode is not None:
+        return viewer.compare.scene(viewer.tabs)
+    return tab.scene
+
+
 def show_active(viewer, camera=KEEP):
     """Send the page the active tab's scene and load its model into the backend.
 
     `camera` is where the page's camera goes (`Scene.messages`), as the switch
     that put the tab on screen decided. Closing the last tab leaves an empty
-    view.
+    view. While compare is on, the scene is the comparison's; the backend
+    still measures A, which stays where it is in every mode.
     """
     with viewer.scene_lock:
         tab = viewer.tabs.active_tab()
         if tab is None:
             _to_browser(viewer, orjson.dumps({"type": "clear"}).decode("utf-8"), warn=False)
             return
-        for message in tab.scene.messages(camera=camera):
+        for message in screen_scene(viewer).messages(camera=camera):
             _to_browser(viewer, message, warn=False)
         if tab.backend is not None:
             _load_backend(viewer, tab.backend)
@@ -191,8 +203,8 @@ def _register(viewer, ws):
         viewer.browser = ws
         print("Info: Browser as viewer client registered")
         ws.send(viewer.tabs_message())
-        tab = viewer.tabs.active_tab()
-        for message in tab.scene.messages() if tab is not None else []:
+        scene = screen_scene(viewer)
+        for message in scene.messages() if scene is not None else []:
             ws.send(message)
 
 
@@ -206,8 +218,19 @@ def _model(viewer, ws, payload):
     viewer.log("Received a new model")
     message = _decode(payload)
     with viewer.scene_lock:
+        comparing = viewer.compare.mode is not None and isinstance(message, dict) and message.get("type") == "data"
+        compared = viewer.compare.key(viewer.tabs) if comparing else None
         relay, kept, changed = viewer.tabs.take_data(payload, message)
-        relayed = relay and _to_browser(viewer, payload, warn=False)
+        if comparing:
+            # The page draws the comparison, not the tab: it is drawn again
+            # when the model went into A or a pinned version, keeping the
+            # camera, and the model itself is never relayed.
+            relay = viewer.compare.key(viewer.tabs) != compared
+            relayed = relay and viewer.browser is not None
+            if relay:
+                show_active(viewer, KEEP)
+        else:
+            relayed = relay and _to_browser(viewer, payload, warn=False)
         if changed:
             _to_browser(viewer, viewer.tabs_message(), warn=False)
     if relay and not relayed:
@@ -252,7 +275,10 @@ def _tab(viewer, request):
     """The page's tab strip: `{"action": "select" | "close", "id": name}`, `{"action": "open", "path": path}`,
     `{"action": "version", "id": name, "index": index}`, a step to one of the tab's versions, or
     `{"action": "move", "id": name, "index": index}`, a tab dragged to another place in its project's row,
-    or `{"action": "move_project", "project": id, "index": index}`, a project dragged in the project row.
+    or `{"action": "move_project", "project": id, "index": index}`, a project dragged in the project row,
+    or `{"action": "pin", "id": name}`, a shift-click that pins the tab at its version on screen into the
+    comparison or unpins it, or `{"action": "compare", "mode": mode}`, compare on in a mode (`compare.MODES`)
+    or off with None.
 
     A project in the strip's top row is selected by its tab: the strip sends
     the id the `tabs` message gave the project.
@@ -276,15 +302,27 @@ def _tab(viewer, request):
             changed, camera = viewer.tabs.select_version(name, index, page_camera(viewer))
         elif action == "close":
             tab = viewer.tabs.get(name)
+            pinned = viewer.tabs.pin_letter(name) is not None
             changed, camera = viewer.tabs.close(name)
             if tab is not None:
                 viewer.files.closed(tab)
+            if pinned and not changed:
+                # A pinned tab off screen took its pin with it.
+                _follow_compare(viewer)
             # The strip loses a tab even when the one on screen stays.
             send_tabs(viewer)
         elif action == "move":
             moved = viewer.tabs.move(name, index)
         elif action == "move_project":
             moved = viewer.tabs.move_project(request.get("project"), index)
+        elif action == "pin":
+            if viewer.tabs.toggle_pin(name):
+                _follow_compare(viewer)
+                send_tabs(viewer)
+            return
+        elif action == "compare":
+            _compare(viewer, request.get("mode"))
+            return
         else:
             print(f"Warning: unknown tab action {action!r}")
             return
@@ -297,6 +335,37 @@ def _tab(viewer, request):
             show_active(viewer, camera)
             if action in ("select", "version"):
                 send_tabs(viewer)
+
+
+def _follow_compare(viewer):
+    """Draw the comparison again after what is compared changed; the camera stays."""
+    if viewer.compare.mode is not None:
+        show_active(viewer, KEEP)
+
+
+def _compare(viewer, mode):
+    """Turn compare on in `mode`, or off with None: the page draws the comparison, or A again.
+
+    Turning it on from off fits the view to what the mode draws and remembers
+    the page's camera, which turning it off restores. A mode that cannot be
+    drawn (no baseline) is not turned on; the toolbar is greyed for it anyway.
+    """
+    compare = viewer.compare
+    if mode == compare.mode:
+        return
+    if mode is not None and (mode not in MODES or compare.why_not(viewer.tabs)[mode] is not None):
+        print(f"Warning: the compare mode {mode!r} cannot be drawn now")
+        return
+    if mode is None:
+        camera, compare.camera_before = compare.camera_before, None
+        compare.mode = None
+    else:
+        camera = None
+        if compare.mode is None:
+            compare.camera_before = page_camera(viewer)
+        compare.mode = mode
+    show_active(viewer, camera)
+    send_tabs(viewer)
 
 
 def _decode(payload):

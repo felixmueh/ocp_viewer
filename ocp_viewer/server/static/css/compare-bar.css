@@ -1,0 +1,81 @@
+/* The compare toolbar (js/compare-bar.js), over the bottom of the view and
+   centred, clear of the tree panel on the left. */
+
+#ocp_compare {
+    --ocp-compare-bg: rgba(255, 255, 255, 0.92);
+    --ocp-compare-fg: #333;
+    --ocp-compare-border: #c8c8c8;
+    --ocp-compare-hover-bg: #ececec;
+    --ocp-compare-accent: #2a6fdb;
+    position: fixed;
+    bottom: 14px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 20;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font: 12px system-ui, sans-serif;
+    color: var(--ocp-compare-fg);
+    user-select: none;
+}
+
+#ocp_compare:empty {
+    display: none;
+}
+
+#ocp_compare.ocp-compare-dark {
+    --ocp-compare-bg: rgba(42, 42, 42, 0.92);
+    --ocp-compare-fg: #ddd;
+    --ocp-compare-border: #555;
+    --ocp-compare-hover-bg: #3a3a3a;
+    --ocp-compare-accent: #6aa0ff;
+}
+
+#ocp_compare:has(.ocp-compare-what) {
+    padding: 3px 4px 3px 10px;
+    border: 1px solid var(--ocp-compare-border);
+    border-radius: 6px;
+    background: var(--ocp-compare-bg);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.15);
+}
+
+.ocp-compare-what {
+    margin-right: 6px;
+    white-space: nowrap;
+}
+
+#ocp_compare button {
+    padding: 2px 8px;
+    border: 1px solid var(--ocp-compare-border);
+    border-radius: 4px;
+    background: var(--ocp-compare-bg);
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+}
+
+#ocp_compare button:hover:not(:disabled) {
+    background: var(--ocp-compare-hover-bg);
+}
+
+#ocp_compare button:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+
+#ocp_compare .ocp-compare-fold {
+    opacity: 0.75;
+}
+
+#ocp_compare .ocp-compare-mode-on {
+    border-color: var(--ocp-compare-accent);
+    background: var(--ocp-compare-accent);
+    color: #fff;
+}
+
+#ocp_compare .ocp-compare-off {
+    border: none;
+    background: none;
+    padding: 2px 6px;
+}

@@ -25,6 +25,11 @@
  * server's: the strip sends the new place and redraws from the `tabs` message
  * that answers, so every open page, a reload and (for file tabs) a restart show
  * the same order.
+ *
+ * Shift-click a tab to pin it, at the version it has on screen, into the
+ * comparison (server/compare.py, js/compare-bar.js), shift-click again to
+ * unpin it. A pinned tab carries its letter (B, C, ...), and its project the
+ * letters of its pinned tabs, so a pin in a project off screen still shows.
  */
 
 /**
@@ -90,6 +95,14 @@ export function createTabStrip({ element, send, onResize }) {
             onClick(event);
         });
         return item;
+    }
+
+    function pinBadge(letters) {
+        const badge = document.createElement("span");
+        badge.className = "ocp-tab-pin";
+        badge.textContent = letters;
+        badge.title = `Compared as ${letters.split("").join(", ")}; shift-click the tab to unpin`;
+        return badge;
     }
 
     function changedDot() {
@@ -289,6 +302,7 @@ export function createTabStrip({ element, send, onResize }) {
                     if (!project.active) act("select", { id: project.tab });
                 });
                 if (project.active) item.classList.add("ocp-project-active");
+                if (project.pin) item.append(pinBadge(project.pin));
                 if (project.changed) {
                     item.classList.add("ocp-project-changed");
                     item.append(changedDot());
@@ -312,15 +326,17 @@ export function createTabStrip({ element, send, onResize }) {
             const item = document.createElement("div");
             item.className = "ocp-tab" + (tab.id === message.active ? " ocp-tab-active" : "");
             if (tab.error) item.classList.add("ocp-tab-error");
-            item.title = tab.error ? `${tab.title}\n${tab.error}` : tab.title;
+            const hint = "Shift-click: " + (tab.pin ? "unpin from the comparison" : "pin into the comparison");
+            item.title = (tab.error ? `${tab.title}\n${tab.error}` : tab.title) + `\n${hint}`;
             const label = document.createElement("span");
             label.className = "ocp-tab-label";
             label.textContent = tab.label;
             item.append(label);
             if (tab === activeTab && tab.versions.length > 1) item.append(stepper(tab));
+            if (tab.pin) item.append(pinBadge(tab.pin));
             if (tab.changed) item.append(changedDot());
             item.append(button("ocp-tab-close", "×", "Close", () => act("close", { id: tab.id })));
-            item.addEventListener("click", () => act("select", { id: tab.id }));
+            item.addEventListener("click", (event) => act(event.shiftKey ? "pin" : "select", { id: tab.id }));
             // Middle click closes, as in a browser
             item.addEventListener("auxclick", (event) => {
                 if (event.button === 1) act("close", { id: tab.id });

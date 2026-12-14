@@ -27,6 +27,7 @@ import threading
 import orjson
 from ocp_viewer_core.backend import ViewerBackend
 
+from .compare import Comparison
 from .file_tabs import FileTabs
 from .settings import resolve
 from .tabs import Tabs
@@ -63,6 +64,9 @@ class Viewer:
         # reach it before the older scene being replayed, and be replaced by
         # it. A tab switch holds it too.
         self.tabs = Tabs()
+        # Whether the view compares the tab on screen with other versions,
+        # and how (compare.py); under the scene lock too.
+        self.compare = Comparison()
         # Re-entrant: the file tabs send the tab strip both with and without it.
         self.scene_lock = threading.RLock()
         # Files opened in tabs, most recent first, for the page to offer.
@@ -114,7 +118,9 @@ class Viewer:
     def tabs_message(self, notice=None):
         """The `tabs` message that draws the page's tab strip, encoded for the page."""
         recent = [(path, self.files.projects.get(path)) for path in self.recent]
-        return orjson.dumps(self.tabs.describe(self.title, recent, notice)).decode("utf-8")
+        message = self.tabs.describe(self.title, recent, notice)
+        message["compare"] = self.compare.describe(self.tabs)
+        return orjson.dumps(message).decode("utf-8")
 
     def record(self, changes):
         """Take the browser's report of what changed, and keep the picture."""

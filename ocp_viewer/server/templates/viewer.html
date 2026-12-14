@@ -32,6 +32,7 @@ limitations under the License.
         <link rel="icon" type="image/png" href="static/icon/ocp-eye.png" />
         <link rel="stylesheet" href="./static/css/three-cad-viewer.css" />
         <link rel="stylesheet" href="./static/css/tab-strip.css" />
+        <link rel="stylesheet" href="./static/css/compare-bar.css" />
         <script type="module" src="static/js/three-cad-viewer.esm.js"></script>
         <script type="module" srv="static/js/comms.js"></script>
         <script type="module">
@@ -39,6 +40,7 @@ limitations under the License.
             import { createPage } from "./static/js/ocp-viewer-core/index.js";
             import { Comms } from "./static/js/comms.js";
             import { createTabStrip } from "./static/js/tab-strip.js";
+            import { createCompareBar } from "./static/js/compare-bar.js";
 
             // The page is ocp-viewer-core's, the same one ocp_vscode's webview
             // builds. What is left here is how this host starts: the settings
@@ -143,12 +145,24 @@ limitations under the License.
                 send: (message) => comms.sendStatus(message),
                 onResize: () => page.resize()
             });
+            // The compare toolbar over the bottom of the view
+            // (static/js/compare-bar.js), drawn from the same `tabs` message;
+            // hidden with the strip, by `?tabs=0`, for screenshots.
+            const compareElement = document.getElementById("ocp_compare");
+            compareElement.classList.toggle("ocp-compare-dark", dark);
+            if (tabsElement.style.display === "none") compareElement.style.display = "none";
+            const compareBar = createCompareBar({
+                element: compareElement,
+                send: (message) => comms.sendStatus(message)
+            });
             // Every message from the server arrives as a window message, and
             // the core parses each; a model is large, so the strip looks at
             // the start of the text before parsing its own.
             window.addEventListener("message", (event) => {
                 if (typeof event.data === "string" && event.data.startsWith('{"type":"tabs"')) {
-                    tabStrip.handle(JSON.parse(event.data));
+                    const message = JSON.parse(event.data);
+                    tabStrip.handle(message);
+                    compareBar.handle(message.compare);
                 }
             });
 
@@ -166,5 +180,6 @@ limitations under the License.
     <body style="padding: 0px; width: fit-content" onload="showViewer()">
         <div id="ocp_tabs"></div>
         <div id="cad_viewer"></div>
+        <div id="ocp_compare"></div>
     </body>
 </html>

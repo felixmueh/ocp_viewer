@@ -116,6 +116,14 @@ class Scene:
             self._ui[key] = value
         return True
 
+    def model(self):
+        """The model message decoded, or None while the scene is cleared or empty.
+
+        For the comparison (compare.py), which composes several tabs' models
+        into one; decoded on each call, since it caches what it composes.
+        """
+        return orjson.loads(self._base) if self._has_model and self._base is not None else None
+
     def messages(self, camera=None):
         """The messages that draw this scene, in order.
 

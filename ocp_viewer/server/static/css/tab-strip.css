@@ -58,6 +58,18 @@
     font-weight: 700;
 }
 
+/* A pinned tab's letter in the comparison, and its project's letters */
+.ocp-tab-pin {
+    margin-left: 4px;
+    padding: 0 4px;
+    border-radius: 3px;
+    background: var(--ocp-tab-accent);
+    color: #fff;
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 14px;
+}
+
 .ocp-tab-row {
     display: flex;
     flex-wrap: wrap;

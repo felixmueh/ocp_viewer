@@ -48,6 +48,12 @@ is. A version is addressed by its tab and its index in the tab's list, oldest
 first (`Tabs.version`): the compare feature's default baseline is "the tab's
 previous version".
 
+The comparison (compare.py) compares the tab on screen with pinned versions:
+a shift-click on a tab pins it at the version it has on screen (`Tabs.pins`).
+The pins are kept here, since they live and die with the versions: the cap
+never drops a pinned version, a pin on the newest version follows plain shows
+(which replace that version's scene), and closing a tab drops its pin.
+
 `show()` opens a connection per message, so a tab cannot be a property of the
 connection: the model message names it (`data.shapes.scene`, and
 `data.shapes.project`), and the backend model that `show()` sends right after
@@ -140,9 +146,12 @@ def new_version(message):
     return name is not None or _shapes_value(message, "new_version") is True, name
 
 
-@dataclass
+@dataclass(eq=False)
 class Version:
-    """One version of a tab's model: what draws it, and what the measure tools work on."""
+    """One version of a tab's model: what draws it, and what the measure tools work on.
+
+    Compared by identity, as a pin (`Tabs.pins`) finds its version in the list.
+    """
 
     scene: Scene = field(default_factory=Scene)
     # The backend message (`B`) for the scene's model, as Python sent it.
@@ -212,20 +221,25 @@ class Tab:
             title += f" ({self.version_index + 1}/{len(self.versions)} {on_screen.describe()})"
         return title
 
-    def keep_new_version(self, scene, name, now):
+    def keep_new_version(self, scene, name, now, pinned=()):
         """Put `scene` on top as the newest version; drop the oldest beyond `MAX_VERSIONS`.
 
         A tab on its newest version moves on to the new one. One on an older
         version stays there, and that version is never dropped, even when it
         is the oldest: the page still shows it, so the one after it goes
-        instead.
+        instead. Neither are the versions in `pinned`, which the comparison
+        holds. A tab has one pin, so there is always an older version to drop.
         """
         follow = self.newest()
         self.versions.append(Version(scene=scene, time=now, name=name))
         if follow:
             self.version_index = len(self.versions) - 1
         while len(self.versions) > MAX_VERSIONS:
-            dropped = 0 if self.version_index != 0 else 1
+            dropped = next(
+                index
+                for index, version in enumerate(self.versions)
+                if index != self.version_index and version not in pinned
+            )
             del self.versions[dropped]
             if dropped < self.version_index:
                 self.version_index -= 1
@@ -252,6 +266,12 @@ class Tabs:
         self._project_tab: dict[str | None, str] = {}
         self._cameras: dict[str | None, dict] = {}
         self._models = 0
+        # The pinned versions, for the comparison (compare.py), in the order
+        # they were pinned, which letters them B, C, ...: (tab id, Version),
+        # one per tab. A pin holds the Version itself, not its index, so it
+        # stays on its version as versions come and go, and follows plain
+        # shows into it, which replace the version's scene in place.
+        self.pins: list[tuple[str, Version]] = []
 
     def __len__(self):
         return len(self._tabs)
@@ -282,6 +302,30 @@ class Tabs:
             tab = Tab(name, kind, path, project, shown_as)
             self._tabs[name] = tab
         return tab
+
+    # -- pins ------------------------------------------------------------------
+
+    def toggle_pin(self, name):
+        """Pin the tab `name` at the version it has on screen, or unpin it; whether anything changed.
+
+        One pin per tab: a shift-click on a pinned tab unpins it whatever
+        version it shows. To pin an older version, step to it first.
+        """
+        tab = self._tabs.get(name)
+        if tab is None:
+            return False
+        if any(pinned == name for pinned, _version in self.pins):
+            self.pins = [(pinned, version) for pinned, version in self.pins if pinned != name]
+        else:
+            self.pins.append((name, tab.versions[tab.version_index]))
+        return True
+
+    def pin_letter(self, name):
+        """The letter of the tab's pin, or None: B, C, ... in the order of the pins, since A is the tab on screen."""
+        for position, (pinned, _version) in enumerate(self.pins):
+            if pinned == name:
+                return chr(ord("B") + position)
+        return None
 
     # -- projects --------------------------------------------------------------
 
@@ -378,7 +422,7 @@ class Tabs:
             if not looking_back:
                 tab.version_index = len(tab.versions) - 1
             if asked and had_scene and tab.kind == SHOWN:
-                tab.keep_new_version(scene, version_name, now)
+                tab.keep_new_version(scene, version_name, now, [version for _name, version in self.pins])
                 changed = True
             else:
                 newest = tab.versions[-1]
@@ -485,6 +529,7 @@ class Tabs:
         index = row.index(name)
         projects = self.projects()
         del self._tabs[name]
+        self.pins = [(pinned, version) for pinned, version in self.pins if pinned != name]
         row.remove(name)
         if self._last_model == name:
             self._last_model = None
@@ -571,6 +616,14 @@ class Tabs:
                     "tab": self.project_tab(project),
                     "changed": any(t.changed for t in self._tabs.values() if t.project == project),
                     "active": active is not None and active.project == project,
+                    # The letters of its pinned tabs, so a pin in a project
+                    # off screen still shows.
+                    "pin": "".join(
+                        letter
+                        for letter in (self.pin_letter(n) for n, t in self._tabs.items() if t.project == project)
+                        if letter is not None
+                    )
+                    or None,
                 }
                 for project in self.projects()
             ],
@@ -589,6 +642,7 @@ class Tabs:
                         for index, version in enumerate(tab.versions)
                     ],
                     "version": tab.version_index,
+                    "pin": self.pin_letter(tab.name),
                 }
                 for tab in self._tabs.values()
             ],
