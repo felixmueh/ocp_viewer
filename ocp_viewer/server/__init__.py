@@ -149,5 +149,7 @@ def serve(params):
     except KeyboardInterrupt:
         pass
     server.shutdown()
+    # A diff still being computed would hold up the exit until it is done.
+    viewer.compare.stop()
     if viewer.browser is not None:
         viewer.browser.close()

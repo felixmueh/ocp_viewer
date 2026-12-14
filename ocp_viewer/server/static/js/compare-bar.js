@@ -10,19 +10,24 @@
  * reason the server gives ("no baseline: shift-click a tab").
  *
  * The keys, free in the viewer's keymap: `O` turns side by side on, and off
- * again, `w` split; each later mode adds itself to `MODES`. `q` (or `⇄`) swaps
- * A and B in the modes that have sides (`SWAPS`); the server keeps the swap,
- * and the text says the sides in the order they are drawn, left first.
+ * again, `w` split, `d` the boolean diff; each later mode adds itself to
+ * `MODES`. `q` (or `⇄`) swaps A and B in the modes that have sides (`SWAPS`);
+ * the server keeps the swap, and the text says the sides in the order they are
+ * drawn, left first (in the diff: the first is the one whose own volume is green).
+ *
+ * A mode the server computes in the background (the diff) is in
+ * `compare.busy` meanwhile, and its button spins; the others stay usable.
  */
 
 // [mode, the button's text, its tooltip, its key], in the toolbar's order.
 const MODES = [
     ["side", "side by side", "Side by side: A and the pinned versions in a row", "O"],
-    ["split", "split", "Split: A and B either side of a divider you drag", "w"]
+    ["split", "split", "Split: A and B either side of a divider you drag", "w"],
+    ["diff", "diff", "Boolean diff: only in A green, only in B red, in both grey", "d"]
 ];
 
 // The modes in which swap exchanges A and B; it is greyed in the others.
-const SWAPS = new Set(["split"]);
+const SWAPS = new Set(["split", "diff"]);
 const SWAP_KEY = "q";
 
 /**
@@ -113,6 +118,7 @@ export function createCompareBar({ element, send }) {
             const why = compare.modes[mode];
             const b = button("ocp-compare-mode", text, `${why ?? tooltip}  ${key}`, () => toggle(mode));
             b.classList.toggle("ocp-compare-mode-on", compare.mode === mode);
+            b.classList.toggle("ocp-compare-busy", compare.busy.includes(mode));
             b.disabled = why !== null && compare.mode !== mode;
             element.append(b);
         }

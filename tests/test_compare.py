@@ -119,7 +119,7 @@ def test_side_by_side_puts_the_previous_version_next_to_the_one_on_screen(standa
         assert compare["sides"] == [
             {"id": LAMP_MAIN, "index": 0, "letter": "B", "label": "B main 1/2", "path": "/compare/B main 1\u22152"}
         ]
-        assert compare["modes"] == {"side": None, "split": None}
+        assert compare["modes"]["side"] is None and compare["modes"]["split"] is None
 
 
 CAMERA = {"position": [10, 0, 0], "quaternion": [0, 0, 0, 1], "target": [0, 0, 0], "zoom": 1.5}
@@ -154,7 +154,7 @@ def test_a_tab_with_one_version_has_no_baseline_and_compare_stays_off(standalone
         r.python("D", model("only"))
         next_scene(page)
         compare = strip(page)["compare"]
-        assert compare["modes"] == {"side": "no baseline: shift-click a tab", "split": "no baseline: shift-click a tab"}
+        assert set(compare["modes"].values()) == {"no baseline: shift-click a tab"}, "for every mode"
         assert compare["sides"] == []
 
         tab_action(page, "compare", mode="side")
@@ -294,7 +294,7 @@ def test_the_comparison_follows_a_tab_switch_and_a_version_step_keeping_the_came
         assert alone["config"]["resetCamera"] == "keep"
         compare = strip(page)["compare"]
         assert compare["mode"] == "side", "compare stays on, to come back with a baseline"
-        assert compare["modes"] == {"side": "no baseline: shift-click a tab", "split": "no baseline: shift-click a tab"}
+        assert set(compare["modes"].values()) == {"no baseline: shift-click a tab"}, "for every mode"
 
         tab_action(page, "version", id=LAMP_OPTION, index=1)
         assert sides(next_scene(page)) == {"A option 2/2": (0.0, ["o2"]), "B option 1/2": (12.5, ["o1"])}

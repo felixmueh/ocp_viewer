@@ -79,3 +79,23 @@
     background: none;
     padding: 2px 6px;
 }
+
+/* A mode being computed in the server (the diff): a small spinner after its text. */
+#ocp_compare .ocp-compare-busy::after {
+    content: "";
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    margin-left: 5px;
+    border: 2px solid currentColor;
+    border-right-color: transparent;
+    border-radius: 50%;
+    vertical-align: -1px;
+    animation: ocp-compare-spin 0.8s linear infinite;
+}
+
+@keyframes ocp-compare-spin {
+    to {
+        transform: rotate(360deg);
+    }
+}

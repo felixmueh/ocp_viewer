@@ -78,9 +78,9 @@ replace = 'version = "{new_version}"'
 filename = "ocp_viewer/_version.py"
 
 # OCP is a compiled extension without type stubs, so ty finds none of its
-# names; files.py is the one module that imports it directly.
+# names; files.py and server/diff.py are the modules that import it directly.
 [[tool.ty.overrides]]
-include = ["ocp_viewer/files.py"]
+include = ["ocp_viewer/files.py", "ocp_viewer/server/diff.py"]
 
 [tool.ty.overrides.rules]
 unresolved-import = "ignore"

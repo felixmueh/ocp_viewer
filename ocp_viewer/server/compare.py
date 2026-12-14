@@ -29,7 +29,11 @@ shape trees become groups of one model, moved along X, and the labels are the
 fork's `labels=` annotations. `split` puts A and B, the first side, as two
 groups of one model at the same place; the page tells the renderer which group
 to draw on which side of its divider (three-cad-viewer's `Viewer.setSplit`).
-The later modes (overlay, diff) extend `MODES` and `_compose`.
+`diff` (boolean diff) draws what only A has green (added, A being usually
+the newest), what only B has red (removed) and what both have grey, from
+three booleans on the versions' B-reps, which take seconds and so run in a
+worker process (diff.py) while A stays on screen. The later modes (overlay)
+extend `MODES` and `_compose`.
 
 Swap exchanges A and B in the mode on screen (`Comparison.swapped`): which
 side of the split each is on, and for the later modes which is solid or which
@@ -66,8 +70,10 @@ from dataclasses import dataclass
 
 import orjson
 
-from .scene import Scene
-from .tabs import Tab
+from ..files import MESH_SUFFIXES
+from .diff import DiffResult, Worker
+from .scene import CAMERA_KEYS, KEEP, Scene
+from .tabs import FILE, Tab
 
 # What swap does in a mode (`Mode.swap`): the page draws the swapped sides by
 # itself, from the `tabs` message; or the mode's scene is composed again.
@@ -88,14 +94,19 @@ class Mode:
 
 SIDE = "side"
 SPLIT = "split"
+DIFF = "diff"
 # The modes in the order the toolbar shows them; each later mode adds itself.
 MODES = {
     SIDE: Mode(keeps_camera=False),
     SPLIT: Mode(keeps_camera=True, swap=SWAP_IN_PAGE),
+    DIFF: Mode(keeps_camera=True, swap=SWAP_IN_SCENE),
 }
 
 NO_BASELINE = "no baseline: shift-click a tab"
 NOTHING_ON_SCREEN = "nothing on screen"
+# An STL, 3MF or GLB file is triangles, which OCCT's booleans cannot take; a
+# show sends a B-rep, and so does a STEP file tab.
+NEEDS_BREP = "diff needs B-rep (STEP or a shown model)"
 
 # The gap between two sides of the row, as a share of the widest side's width.
 ROW_GAP = 0.25
@@ -136,6 +147,23 @@ class Comparison:
         # holds the Scene objects, compared by identity: a plain show replaces
         # a version's scene with a new object, so the key moves with it.
         self._cache = {}
+        # The diffs, by the pair of backend messages, in either order
+        # (`_diff_key`): one result serves A and B both ways round, and swap
+        # only recolours it. Keyed on the B-rep, not the version: a plain
+        # show replaces the newest version's model in place, and a version's
+        # B-rep arrives after its model (`Tabs.take_data` forgets the old one
+        # meanwhile). A failure is kept too, so that a pair that kills the
+        # worker is not tried again on every redraw. Up to `MAX_CACHED`,
+        # B-reps included.
+        self._diffs: dict[frozenset[str], DiffResult] = {}
+        # The keys of the diffs being computed, in the worker process.
+        self._computing: set[frozenset[str]] = set()
+        # The diffs as drawn, (Scene, measure model), by A's and B's backend
+        # messages, letters and the swap: the same Scene object for as long as
+        # what it draws stays, which is how the server tells that the scene on
+        # screen changed.
+        self._drawn_diffs = {}
+        self._worker = Worker()
 
     # -- what is compared ------------------------------------------------------
 
@@ -174,7 +202,10 @@ class Comparison:
         """{mode: None when it can be drawn, else why not}, for the toolbar."""
         a, sides = self.sides(tabs)
         reason = NOTHING_ON_SCREEN if a is None else (NO_BASELINE if not sides else None)
-        return {mode: reason for mode in MODES}
+        reasons = {mode: reason for mode in MODES}
+        if reason is None:
+            reasons[DIFF] = self._why_no_diff(a, sides[0])
+        return reasons
 
     def describe(self, tabs):
         """The `compare` entry of the `tabs` message."""
@@ -185,9 +216,14 @@ class Comparison:
             "sides": [{**self._side_entry(side, a), "letter": side.letter} for side in sides],
             "swapped": self.swapped,
             "modes": self.why_not(tabs),
-            # The modes being computed in the background; none yet (diff will).
-            "busy": [],
+            # The modes being computed in the background for what is compared
+            # now, whichever mode is on screen: the diff's button spins.
+            "busy": [DIFF] if sides and self._diff_key(a, sides[0]) in self._computing else [],
         }
+
+    def stop(self):
+        """End the diff's worker process, for a server that stops."""
+        self._worker.stop()
 
     def _side_entry(self, side, a):
         """A side in the `compare` entry; `path` is the id of its group in the composed scene, if the mode draws it."""
@@ -215,15 +251,24 @@ class Comparison:
             *(self.label(side, a) for side in everyone),
         )
 
-    def scene(self, tabs):
-        """The Scene the page draws while compare is on: the composed one, else A's own; None with no tab."""
+    def scene(self, tabs, ready=None):
+        """The Scene the page draws while compare is on: the composed one, else A's own; None with no tab.
+
+        A diff that is not computed yet is started, and A is drawn meanwhile;
+        `ready(apply)` is called from another thread when it is done, and
+        must call `apply()`, which stores the result, under the lock it holds
+        around this call (the server's scene lock).
+        """
         a, sides = self.sides(tabs)
         if a is None:
             return None
-        if not sides:
-            # Nothing to compare A with: A alone, as without compare. The
-            # toolbar says why.
+        if self.why_not(tabs)[self.mode] is not None:
+            # Nothing to compare A with, or not in this mode: A alone, as
+            # without compare. The toolbar says why.
             return a.version.scene
+        if self.mode == DIFF:
+            drawn = self._drawn_diff(a, sides[0], ready)
+            return a.version.scene if drawn is None else drawn[0]
         return self._composed(tabs, a, sides)[0]
 
     def backend(self, tabs):
@@ -236,10 +281,16 @@ class Comparison:
         out, and its side cannot be measured until it comes. Put together on
         each call rather than cached, for that reason; loading it into the
         backend, which rebuilds every B-rep, costs more anyway.
+
+        The diff has a model of its own, which the worker made with it; while
+        it is computed, A is drawn, and measured as A (None here).
         """
         a, sides = self.sides(tabs)
         if a is None or not sides:
             return None
+        if self.mode == DIFF:
+            drawn = self._drawn_diff(a, sides[0])
+            return None if drawn is None else drawn[1]
         parts = []
         for version, path, offset in self._composed(tabs, a, sides)[1]:
             if version.backend is None:
@@ -257,7 +308,7 @@ class Comparison:
         By identity: `Tabs.take_backend` keeps the payload in its version.
         """
         a, sides = self.sides(tabs)
-        if self.mode is None or a is None or not sides:
+        if self.mode in (None, DIFF) or a is None or not sides:
             return False
         return any(version.backend is payload for version, _path, _offset in self._composed(tabs, a, sides)[1])
 
@@ -267,9 +318,7 @@ class Comparison:
         composed = self._cache.get(key)
         if composed is None:
             composed = self._compose(a, sides)
-            if len(self._cache) >= MAX_CACHED:
-                del self._cache[next(iter(self._cache))]
-            self._cache[key] = composed
+            _keep(self._cache, key, composed)
         return composed
 
     def _compose(self, a, sides):
@@ -289,6 +338,80 @@ class Comparison:
             for side, group in zip(everyone, composed["data"]["shapes"]["parts"])
         ]
         return scene, groups
+
+    # -- the boolean diff ---------------------------------------------------------
+
+    def _diff_key(self, a, b):
+        return frozenset((a.version.backend, b.version.backend))
+
+    def _why_no_diff(self, a, b):
+        for side in (a, b):
+            path = side.tab.path
+            mesh = side.tab.kind == FILE and path is not None and path.suffix.lower() in MESH_SUFFIXES
+            if mesh or side.version.backend is None:
+                # A version without a B-rep may be one whose model has just
+                # arrived, its B-rep still on the way: the toolbar is sent
+                # again when it is there (sockets._backend).
+                return NEEDS_BREP
+        result = self._diffs.get(self._diff_key(a, b))
+        return None if result is None else result.error
+
+    def _drawn_diff(self, a, b, ready=None):
+        """The diff of A and B as drawn now, (Scene, measure model), if it is computed; else None.
+
+        With `ready`, a diff that is neither computed nor being computed is
+        started (`scene`).
+        """
+        key = self._diff_key(a, b)
+        result = self._diffs.get(key)
+        if result is None:
+            if ready is not None and key not in self._computing:
+                self._start_diff(key, a.version.backend, b.version.backend, ready)
+            return None
+        if result.error is not None:
+            return None
+        look = (a.version.backend, b.version.backend, a.letter, b.letter, self.swapped)
+        drawn = self._drawn_diffs.get(look)
+        if drawn is None:
+            data, measured = result.drawn(a.version.backend, a.letter, b.letter, self.swapped)
+            # A's config, so the diff is drawn as A was, but keeping the
+            # page's camera.
+            model = a.version.scene.model() or {}
+            config = {k: v for k, v in (model.get("config") or {}).items() if k not in CAMERA_KEYS}
+            config["resetCamera"] = KEEP
+            message = {"type": "data", "data": data, "config": config, "count": len(data["shapes"]["parts"])}
+            scene = Scene()
+            scene.take_data(orjson.dumps(message).decode("utf-8"), message)
+            drawn = (scene, measured)
+            _keep(self._drawn_diffs, look, drawn)
+        return drawn
+
+    def _start_diff(self, key, first_backend, second_backend, ready):
+        """Compute the diff of two backend messages in the worker; `ready(apply)` when it is done."""
+
+        def finished(result, error):
+            ready(lambda: self._store(key, first_backend, result, error))
+
+        self._computing.add(key)
+        self._worker.submit(finished, first_backend, second_backend)
+
+    def _store(self, key, first_backend, result, error):
+        """Keep a finished diff, or why it failed."""
+        self._computing.discard(key)
+        if error is not None:
+            print(f"Warning: {error}")
+            kept = DiffResult(first_backend, error=error)
+        else:
+            data, measured = result
+            kept = DiffResult(first_backend, data, measured)
+        _keep(self._diffs, key, kept)
+
+
+def _keep(cache, key, value):
+    """Put `value` in `cache`, dropping the oldest entry beyond MAX_CACHED."""
+    if len(cache) >= MAX_CACHED:
+        del cache[next(iter(cache))]
+    cache[key] = value
 
 
 def group_path(label):

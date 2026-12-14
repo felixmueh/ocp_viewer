@@ -115,8 +115,22 @@ def screen_scene(viewer):
     if tab is None:
         return None
     if viewer.compare.mode is not None:
-        return viewer.compare.scene(viewer.tabs)
+        return viewer.compare.scene(viewer.tabs, ready=lambda apply: _computed(viewer, apply))
     return tab.scene
+
+
+def _computed(viewer, apply):
+    """A comparison computed in the background (a diff) is done: `apply()` keeps it; draw it if it is on screen.
+
+    Called on the worker's thread; the toolbar is sent either way, since its
+    button stops spinning.
+    """
+    with viewer.scene_lock:
+        before = screen_scene(viewer)
+        apply()
+        if screen_scene(viewer) is not before:
+            show_active(viewer, KEEP)
+        send_tabs(viewer)
 
 
 def show_active(viewer, camera=KEEP):
@@ -281,16 +295,22 @@ def _backend(viewer, ws, payload):
 
     Loaded now when its tab is on screen, and kept with the tab for when the
     page switches to it. While compare is on and its version is compared, the
-    comparison's model is loaded again, with it.
+    comparison's model is loaded again, with it. The comparison's diff needs
+    the B-rep: it starts now, or is drawn now when it is cached.
     """
     with viewer.scene_lock:
+        before, compared = screen_scene(viewer), viewer.compare.describe(viewer.tabs)
         on_screen = viewer.tabs.take_backend(payload)
-        if viewer.compare.draws_backend(viewer.tabs, payload):
+        if screen_scene(viewer) is not before:
+            show_active(viewer, KEEP)
+        elif viewer.compare.draws_backend(viewer.tabs, payload):
             _load_backend(viewer, screen_backend(viewer))
         elif on_screen and (viewer.compare.mode is None or viewer.compare.backend(viewer.tabs) is None):
             # The page draws the tab's own scene (or compare has nothing
             # composed): its backend model as it came.
             _load_backend(viewer, orjson.loads(payload)["model"])
+        if viewer.compare.describe(viewer.tabs) != compared:
+            send_tabs(viewer)
     ws.send(orjson.dumps({"ok": True}))
 
 
@@ -376,7 +396,8 @@ def _compare(viewer, mode):
     camera, which leaving that mode restores, to off or to another mode; the
     other modes keep the camera (`compare.Mode.keeps_camera`). A mode that
     cannot be drawn (no baseline) is not turned on; the toolbar is greyed for
-    it anyway. Off forgets a swap.
+    it anyway. Off forgets a swap. A switch that keeps the camera and draws
+    the same scene sends none: A stays on screen while its diff is computed.
     """
     compare = viewer.compare
     if mode == compare.mode:
@@ -395,10 +416,12 @@ def _compare(viewer, mode):
         camera, compare.camera_before = compare.camera_before, None
     else:
         camera = KEEP
+    before = screen_scene(viewer)
     compare.mode = mode
     if mode is None:
         compare.swapped = False
-    show_active(viewer, camera)
+    if camera != KEEP or screen_scene(viewer) is not before:
+        show_active(viewer, camera)
     send_tabs(viewer)
 
 
@@ -411,8 +434,9 @@ def _swap(viewer):
     compare = viewer.compare
     if compare.mode is None:
         return
+    before = screen_scene(viewer)
     compare.swapped = not compare.swapped
-    if MODES[compare.mode].swap == SWAP_IN_SCENE:
+    if MODES[compare.mode].swap == SWAP_IN_SCENE and screen_scene(viewer) is not before:
         show_active(viewer, KEEP)
     send_tabs(viewer)
 
