@@ -239,7 +239,7 @@ def _home_relative(path):
 
 
 class Tabs:
-    """The tabs in order of opening, which one is on screen, and what each project remembers."""
+    """The tabs in the order the page draws them, which one is on screen, and what each project remembers."""
 
     def __init__(self):
         self._tabs: dict[str, Tab] = {}
@@ -507,6 +507,54 @@ class Tabs:
         project = rest[min(position, len(rest) - 1)]
         self._put_on_screen(self.project_tab(project))
         return True, self._cameras.get(project)
+
+    # -- the order, which the page rearranges -------------------------------------
+    #
+    # The order of `_tabs` is the order the page draws, so it is the one thing
+    # that says where a tab or a project stands: a project stands where its
+    # first tab does. A show's new tab goes to the end (`add`), and so does a
+    # new project, before "other", which `projects` always puts last.
+
+    def _reorder(self, names):
+        self._tabs = {name: self._tabs[name] for name in names}
+
+    def move(self, name, index):
+        """Move the tab `name` to `index` in its project's row (past the end is the end); whether it moved.
+
+        The tab trades places with the tabs of its own project only; the
+        other projects' tabs keep theirs.
+        """
+        tab = self._tabs.get(name)
+        if tab is None:
+            return False
+        row = [n for n, t in self._tabs.items() if t.project == tab.project]
+        new_row = [n for n in row if n != name]
+        new_row.insert(max(0, min(index, len(new_row))), name)
+        if new_row == row:
+            return False
+        # The project's tabs take the slots its tabs had, in the new order.
+        rearranged = iter(new_row)
+        self._reorder([next(rearranged) if t.project == tab.project else n for n, t in self._tabs.items()])
+        return True
+
+    def move_project(self, project, index):
+        """Move `project` to `index` in the project row, never past "other"; whether it moved.
+
+        "other" (the project None) does not move: it stays last. The tabs are
+        regrouped project by project in the new order, each project's in its
+        own, so that the first tab of each stands where the project does.
+        """
+        order = self.projects()
+        if project is None or project not in order:
+            return False
+        named = [p for p in order if p is not None and p != project]
+        named.insert(max(0, min(index, len(named))), project)
+        if named == [p for p in order if p is not None]:
+            return False
+        position = {p: i for i, p in enumerate(named)}
+        position[None] = len(named)
+        self._reorder(sorted(self._tabs, key=lambda n: position[self._tabs[n].project]))
+        return True
 
     def describe(self, viewer_title, recent=(), notice=None):
         """The `tabs` message for the page's tab strip.

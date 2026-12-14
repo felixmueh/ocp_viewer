@@ -19,10 +19,11 @@ being written is read when it is complete, not halfway. A reload does not put
 its tab on screen but marks it changed; a file that has gone or cannot be read
 keeps its last scene and says why in the tab strip.
 
-The open file tabs and the recent files are kept per port in
-`$XDG_STATE_HOME/ocp_viewer/tabs-<port>.json`, and opened again when the viewer
-starts (`start`). Shown tabs are not kept: they are what some script showed,
-and only that script can show them again.
+The open file tabs, in the strip's order, and the recent files are kept per
+port in `$XDG_STATE_HOME/ocp_viewer/tabs-<port>.json`, and opened again in that
+order when the viewer starts (`start`), so tabs Felix rearranged stay so.
+Shown tabs are not kept: they are what some script showed, and only that
+script can show them again.
 """
 
 #
@@ -223,7 +224,8 @@ class FileTabs:
         send_tabs(self.viewer)
 
     def save(self):
-        """Write the open file tabs and the recent files to the state file."""
+        """Write the open file tabs, in the strip's order, and the recent files
+        to the state file."""
         with self.viewer.scene_lock:
             tabs = self.viewer.tabs
             state = {

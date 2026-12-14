@@ -23,10 +23,14 @@
     border-bottom: 1px solid var(--ocp-tab-border);
 }
 
+/* A div acting as a button (tab-strip.js says why), so it takes the
+   buttons' cursor itself. */
 #ocp_tabs .ocp-project {
     padding: 3px 10px 4px;
     border-bottom: 2px solid transparent;
     opacity: 0.75;
+    cursor: pointer;
+    user-select: none;
 }
 
 #ocp_tabs .ocp-project:hover {
@@ -99,6 +103,20 @@
 
 .ocp-tab-error .ocp-tab-label {
     color: var(--ocp-tab-error);
+}
+
+/* Dragging a tab or a project: the one dragged fades, a bar on the side of
+   the one under the mouse says where it lands. */
+#ocp_tabs .ocp-dragging {
+    opacity: 0.4;
+}
+
+#ocp_tabs .ocp-drop-before {
+    box-shadow: inset 3px 0 0 var(--ocp-tab-accent);
+}
+
+#ocp_tabs .ocp-drop-after {
+    box-shadow: inset -3px 0 0 var(--ocp-tab-accent);
 }
 
 .ocp-tab-label {

@@ -19,6 +19,12 @@
  * and `[` / `]` step back and forward (free in the viewer's keymap). The
  * server sends the version's scene keeping the camera, so a step is a blink
  * between two versions; the title and the tooltip name the version.
+ *
+ * Drag a tab to move it within its project's row, or a project to move it in
+ * the project row ("other" stays last, and is not dragged). The order is the
+ * server's: the strip sends the new place and redraws from the `tabs` message
+ * that answers, so every open page, a reload and (for file tabs) a restart show
+ * the same order.
  */
 
 /**
@@ -62,6 +68,30 @@ export function createTabStrip({ element, send, onResize }) {
         return d;
     }
 
+    /**
+     * A project in the project row: a button to the user, but a `div`, since
+     * Firefox drags a draggable `<button>` only when it is grabbed by its text
+     * (Mozilla bug 568313), and a project is dragged by any part of it.
+     */
+    function projectItem(label, onClick) {
+        const item = div("ocp-project");
+        item.textContent = label;
+        item.role = "button";
+        item.tabIndex = 0;
+        item.addEventListener("click", (event) => {
+            event.stopPropagation();
+            onClick(event);
+        });
+        item.addEventListener("keydown", (event) => {
+            if (event.key !== "Enter" && event.key !== " ") return;
+            // A key a button would take is not for the viewer's shortcuts.
+            event.preventDefault();
+            event.stopPropagation();
+            onClick(event);
+        });
+        return item;
+    }
+
     function changedDot() {
         const dot = document.createElement("span");
         dot.className = "ocp-tab-changed-dot";
@@ -98,6 +128,78 @@ export function createTabStrip({ element, send, onResize }) {
         count.title = versionName(tab.versions[tab.version]);
         box.append(back, count, forward);
         return box;
+    }
+
+    // == Dragging ===============================================================
+    //
+    // HTML5 drag and drop on the tabs and projects. What is being dragged
+    // is kept here, not in the drag's data, which the page cannot read until
+    // the drop: `{ row, id }`, where `row` is the element of the row it came
+    // from, so a tab is only dropped among the tabs of its own project and a
+    // project among the projects. The strip is redrawn from every `tabs`
+    // message, a drag included; the ids survive that, the elements do not.
+    let dragging = null;
+
+    /**
+     * Make `item`, standing for `id` in the row `row`, draggable within that
+     * row; `ids()` lists the row's ids in order, `move(index)` asks the server
+     * to put `id` at `index` among the others.
+     */
+    function draggable(item, row, id, ids, move) {
+        item.draggable = true;
+        // A press on a button inside the item (the stepper, `×`) is a click
+        // and never starts a drag of the item, however far the mouse slips.
+        let pressedButton = false;
+        item.addEventListener("pointerdown", (event) => {
+            pressedButton = event.target.closest("button") !== null;
+        });
+        item.addEventListener("dragstart", (event) => {
+            if (pressedButton) {
+                event.preventDefault();
+                return;
+            }
+            dragging = { row, id, ids, move };
+            event.dataTransfer.effectAllowed = "move";
+            event.dataTransfer.setData("text/plain", id ?? ""); // without data Firefox drags nothing
+            item.classList.add("ocp-dragging");
+        });
+        item.addEventListener("dragend", () => {
+            item.classList.remove("ocp-dragging");
+            dragging = null;
+            clearDropMarks();
+        });
+    }
+
+    /** Let `item`, standing for `id` in `row`, take a drop before or after itself. */
+    function dropTarget(item, row, id) {
+        function side(event) {
+            const box = item.getBoundingClientRect();
+            return event.clientX < box.left + box.width / 2 ? "before" : "after";
+        }
+        item.addEventListener("dragover", (event) => {
+            if (dragging === null || dragging.row !== row || dragging.id === id) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect = "move";
+            clearDropMarks();
+            item.classList.add(`ocp-drop-${side(event)}`);
+        });
+        item.addEventListener("dragleave", () => item.classList.remove("ocp-drop-before", "ocp-drop-after"));
+        item.addEventListener("drop", (event) => {
+            if (dragging === null || dragging.row !== row || dragging.id === id) return;
+            event.preventDefault();
+            // The index among the row's other items, which is what the server
+            // takes: the dragged item is out of the row while it moves.
+            const others = dragging.ids().filter((other) => other !== dragging.id);
+            const index = others.indexOf(id) + (side(event) === "after" ? 1 : 0);
+            dragging.move(index);
+            clearDropMarks();
+        });
+    }
+
+    function clearDropMarks() {
+        for (const marked of element.querySelectorAll(".ocp-drop-before, .ocp-drop-after")) {
+            marked.classList.remove("ocp-drop-before", "ocp-drop-after");
+        }
     }
 
     document.addEventListener("keydown", (event) => {
@@ -179,14 +281,23 @@ export function createTabStrip({ element, send, onResize }) {
         // Top row: the projects. Hidden while there are no tabs at all.
         if (projects.length > 0) {
             const projectRow = div("ocp-project-row");
+            // "other" (id null) stays last: it is no drag and takes no drop
+            // before itself; a drop after the last project is the end.
+            const named = () => projects.filter((project) => project.id !== null).map((project) => project.id);
             for (const project of projects) {
-                const item = button("ocp-project", project.label, null, () => {
+                const item = projectItem(project.label, () => {
                     if (!project.active) act("select", { id: project.tab });
                 });
                 if (project.active) item.classList.add("ocp-project-active");
                 if (project.changed) {
                     item.classList.add("ocp-project-changed");
                     item.append(changedDot());
+                }
+                if (project.id !== null) {
+                    draggable(item, projectRow, project.id, named, (index) =>
+                        act("move_project", { project: project.id, index })
+                    );
+                    dropTarget(item, projectRow, project.id);
                 }
                 projectRow.append(item);
             }
@@ -195,8 +306,9 @@ export function createTabStrip({ element, send, onResize }) {
 
         // Bottom row: the tabs of the project on screen, then `+`.
         const tabRow = div("ocp-tab-row");
-        for (const tab of message.tabs) {
-            if (current === null || tab.project !== current.id) continue;
+        const rowTabs = message.tabs.filter((tab) => current !== null && tab.project === current.id);
+        const rowIds = () => rowTabs.map((tab) => tab.id);
+        for (const tab of rowTabs) {
             const item = document.createElement("div");
             item.className = "ocp-tab" + (tab.id === message.active ? " ocp-tab-active" : "");
             if (tab.error) item.classList.add("ocp-tab-error");
@@ -213,6 +325,8 @@ export function createTabStrip({ element, send, onResize }) {
             item.addEventListener("auxclick", (event) => {
                 if (event.button === 1) act("close", { id: tab.id });
             });
+            draggable(item, tabRow, tab.id, rowIds, (index) => act("move", { id: tab.id, index }));
+            dropTarget(item, tabRow, tab.id);
             tabRow.append(item);
         }
         if (message.notice) {

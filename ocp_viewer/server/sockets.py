@@ -249,8 +249,10 @@ def _backend(viewer, ws, payload):
 
 
 def _tab(viewer, request):
-    """The page's tab strip: `{"action": "select" | "close", "id": name}`, `{"action": "open", "path": path}`
-    or `{"action": "version", "id": name, "index": index}`, a step to one of the tab's versions.
+    """The page's tab strip: `{"action": "select" | "close", "id": name}`, `{"action": "open", "path": path}`,
+    `{"action": "version", "id": name, "index": index}`, a step to one of the tab's versions, or
+    `{"action": "move", "id": name, "index": index}`, a tab dragged to another place in its project's row,
+    or `{"action": "move_project", "project": id, "index": index}`, a project dragged in the project row.
 
     A project in the strip's top row is selected by its tab: the strip sends
     the id the `tabs` message gave the project.
@@ -259,15 +261,18 @@ def _tab(viewer, request):
     if action == "open":
         viewer.files.open_in_background(str(request.get("path", "")))
         return
+    index = request.get("index")
+    if action in ("version", "move", "move_project") and not isinstance(index, int):
+        print(f"Warning: the tab action {action!r} needs a number as its index, not {index!r}")
+        return
     name = request.get("id")
+    # What changed on screen, and whether the strip was rearranged, which
+    # changes nothing on screen.
+    changed, camera, moved = False, None, False
     with viewer.scene_lock:
         if action == "select":
             changed, camera = viewer.tabs.select(name, page_camera(viewer))
         elif action == "version":
-            index = request.get("index")
-            if not isinstance(index, int):
-                print(f"Warning: a version index must be a number, not {index!r}")
-                return
             changed, camera = viewer.tabs.select_version(name, index, page_camera(viewer))
         elif action == "close":
             tab = viewer.tabs.get(name)
@@ -276,9 +281,18 @@ def _tab(viewer, request):
                 viewer.files.closed(tab)
             # The strip loses a tab even when the one on screen stays.
             send_tabs(viewer)
+        elif action == "move":
+            moved = viewer.tabs.move(name, index)
+        elif action == "move_project":
+            moved = viewer.tabs.move_project(request.get("project"), index)
         else:
             print(f"Warning: unknown tab action {action!r}")
             return
+        if moved:
+            send_tabs(viewer)
+            # The open file tabs are kept in the strip's order, which a
+            # restart restores.
+            viewer.files.save()
         if changed:
             show_active(viewer, camera)
             if action in ("select", "version"):
