@@ -131,6 +131,33 @@ def test_the_backend_measures_the_model_of_the_tab_on_screen(backend_loads):
         assert loads[-1] == "box-shapes"
 
 
+def test_a_backend_model_that_overtakes_its_model_waits_for_it(backend_loads):
+    """`show()` sends the model and its backend model on two connections, which the server may take in either order."""
+    r, loads = backend_loads
+    with r.browser() as page:
+        r.python("D", model("box", scene="A"))
+        r.python("B", {"model": "box-shapes"}, reply=True)
+        next_scene(page)
+        r.python("B", {"model": "cyl-shapes"}, reply=True)
+        assert loads == ["box-shapes"], "not measured as the box"
+        r.python("D", model("cyl", scene="A"))
+        next_scene(page)
+        wait_for(lambda: loads == ["box-shapes", "cyl-shapes"])
+        assert orjson.loads(r.viewer.tabs.get("A").backend) == {"model": "cyl-shapes"}
+
+
+def test_a_plain_show_forgets_the_backend_model_of_the_model_it_replaces(backend_loads):
+    r, _loads = backend_loads
+    with r.browser() as page:
+        r.python("D", model("box", scene="A"))
+        r.python("B", {"model": "box-shapes"}, reply=True)
+        r.python("D", model("cyl", scene="A"))
+        next_scene(page), next_scene(page)
+        assert r.viewer.tabs.get("A").backend is None, "the box's B-rep is not the cylinder's"
+        r.python("B", {"model": "cyl-shapes"}, reply=True)
+        assert orjson.loads(r.viewer.tabs.get("A").backend) == {"model": "cyl-shapes"}
+
+
 def test_a_backend_model_for_a_tab_off_screen_waits_for_the_switch(backend_loads):
     r, loads = backend_loads
     with r.browser() as page:

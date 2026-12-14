@@ -231,7 +231,13 @@ def _model(viewer, ws, payload):
     with viewer.scene_lock:
         comparing = viewer.compare.mode is not None and isinstance(message, dict) and message.get("type") == "data"
         compared = viewer.compare.key(viewer.tabs) if comparing else None
+        tab = viewer.tabs.active_tab()
+        measured = tab.backend if tab is not None else None
         relay, kept, changed = viewer.tabs.take_data(payload, message)
+        tab = viewer.tabs.active_tab()
+        if not comparing and tab is not None and tab.backend is not None and tab.backend is not measured:
+            # The model's backend model arrived first (`Tabs.take_backend`).
+            _load_backend(viewer, orjson.loads(tab.backend)["model"])
         if comparing:
             # The page draws the comparison, not the tab: it is drawn again
             # when the model went into A or a pinned version, keeping the

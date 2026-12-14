@@ -261,6 +261,9 @@ class Tabs:
         # The tab of the last model message, which the backend model after it
         # belongs to.
         self._last_model: str | None = None
+        # A backend model that arrived before its model message, for the
+        # version the next model goes to (`take_backend`).
+        self._early_backend: str | None = None
         # project -> the id of its tab last on screen, and the page's camera
         # when it last switched away from the project.
         self._project_tab: dict[str | None, str] = {}
@@ -427,8 +430,15 @@ class Tabs:
             else:
                 newest = tab.versions[-1]
                 newest.scene, newest.time = scene, now
+                # The B-rep of the model replaced; the new one follows it
+                # (`take_backend`), and until then the comparison's diff
+                # must not read the old one as the new model's.
+                newest.backend = None
                 # An unnamed version is named by its time, which moved.
                 changed = len(tab.versions) > 1
+
+        if self._early_backend is not None:
+            tab.versions[-1].backend, self._early_backend = self._early_backend, None
 
         self._models += 1
         tab.updated = self._models
@@ -472,12 +482,17 @@ class Tabs:
         """Keep the backend model for the tab of the last model message; whether it is on screen.
 
         The last model went to its tab's newest version, so the backend model
-        belongs there too.
+        belongs there too. Unless that version has its backend model already:
+        `show()` sends the two on connections of their own, one thread each
+        here, and the backend model may be taken first. It then belongs to
+        the model still on its way, and waits for it (`take_data`). With no
+        tab at all it is measured at once too, as before tabs.
         """
         name = self._last_model if self._last_model in self._tabs else self.active
         tab = self._tabs.get(name) if name is not None else None
-        if tab is None:
-            return True
+        if tab is None or tab.versions[-1].backend is not None:
+            self._early_backend = payload
+            return tab is None
         tab.versions[-1].backend = payload
         return name == self.active and tab.newest()
 
