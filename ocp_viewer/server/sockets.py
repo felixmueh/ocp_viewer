@@ -346,7 +346,8 @@ def _tab(viewer, request):
     or `{"action": "move_project", "project": id, "index": index}`, a project dragged in the project row,
     or `{"action": "pin", "id": name}`, a shift-click that pins the tab at its version on screen into the
     comparison or unpins it, or `{"action": "compare", "mode": mode}`, compare on in a mode (`compare.MODES`)
-    or off with None, or `{"action": "swap"}`, A and B swapped in the mode on screen.
+    or off with None, or `{"action": "swap"}`, A and B swapped in the mode on screen, or
+    `{"action": "split", "position": share}`, where Felix left split's divider (0 to 1 from the left).
 
     A project in the strip's top row is selected by its tab: the strip sends
     the id the `tabs` message gave the project.
@@ -393,6 +394,16 @@ def _tab(viewer, request):
             return
         elif action == "swap":
             _swap(viewer)
+            return
+        elif action == "split":
+            position = request.get("position")
+            if not isinstance(position, (int, float)) or isinstance(position, bool):
+                print(f"Warning: the split divider needs a number as its position, not {position!r}")
+                return
+            # The page has the divider there already; the others draw it
+            # from the `tabs` message, and nothing is drawn again.
+            viewer.compare.move_divider(position)
+            send_tabs(viewer)
             return
         else:
             print(f"Warning: unknown tab action {action!r}")

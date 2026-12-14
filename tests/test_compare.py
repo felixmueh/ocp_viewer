@@ -444,6 +444,32 @@ def test_swap_exchanges_the_sides_of_the_split_without_drawing_again(standalone)
         assert strip(page)["compare"]["swapped"] is False, "off forgets it"
 
 
+def test_the_divider_stays_where_it_was_dragged_for_every_page_while_split_is_on(standalone):
+    r = standalone()
+    with r.browser() as page:
+        two_versions(r, page)
+        tab_action(page, "compare", mode="split")
+        next_scene(page)
+        assert strip(page)["compare"]["divider"] == 0.5, "in the middle to begin with"
+
+        tab_action(page, "split", position=0.3)
+        assert strip(page)["compare"]["divider"] == 0.3, "no scene: the page moves the divider"
+        tab_action(page, "split", position=1.7)
+        assert strip(page)["compare"]["divider"] == 1.0
+        tab_action(page, "split", position="left")
+        assert strip(page)["compare"]["divider"] == 1.0, "not a place"
+        tab_action(page, "split", position=0.3)
+        tab_action(page, "swap")
+        assert strip(page)["compare"]["divider"] == 0.3, "swap keeps it"
+
+    with r.browser(tabs=True) as reloaded:
+        assert next_scene(reloaded)["compare"]["divider"] == 0.3, "a reload shows it where it was"
+        next_scene(reloaded)
+        tab_action(reloaded, "compare", mode="overlay")
+        next_scene(reloaded)
+        assert next_scene(reloaded)["compare"]["divider"] == 0.5, "leaving split forgets it"
+
+
 def backend_model(name):
     """A backend message as `show()` sends it after `model(name)`: the part's B-rep under the model's ids."""
     return {"model": {"id": "/Group", "parts": [{"id": f"/Group/{name}", "shape": {"obj": f"brep of {name}"}, "loc": None}]}}

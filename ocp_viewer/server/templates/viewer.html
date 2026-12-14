@@ -88,6 +88,14 @@ limitations under the License.
             // splitOf), and the viewer to draw it, once the core has built one.
             let split = null;
             let pageViewer = null;
+            // Where Felix leaves the divider goes to the server, which keeps
+            // it for every page and a reload and sends it back in `tabs`.
+            function withDividerReport(options) {
+                if (options === null) return null;
+                const onMoved = (position) =>
+                    comms.sendStatus({ command: "tab", text: { action: "split", position } });
+                return { ...options, onMoved };
+            }
             class PageViewer extends Viewer {
                 constructor(...args) {
                     super(...args);
@@ -95,7 +103,7 @@ limitations under the License.
                         this.setSpaceMouse(true, spaceMouse ? { url: spaceMouse } : {});
                     }
                     pageViewer = this;
-                    this.setSplit(split);
+                    this.setSplit(withDividerReport(split));
                 }
             }
 
@@ -175,7 +183,7 @@ limitations under the License.
                     const next = splitOf(message.compare);
                     if (JSON.stringify(next) !== JSON.stringify(split)) {
                         split = next;
-                        pageViewer?.setSplit(split);
+                        pageViewer?.setSplit(withDividerReport(split));
                     }
                 }
             });

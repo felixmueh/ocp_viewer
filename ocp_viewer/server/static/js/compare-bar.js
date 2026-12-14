@@ -39,12 +39,19 @@ const SWAP_KEY = "q";
 /**
  * What the renderer splits while split is on screen, for three-cad-viewer's
  * `Viewer.setSplit`: the composed scene's groups of A and B (their `path`) and
- * their labels, A on the left unless swapped; null otherwise.
+ * their labels, A on the left unless swapped, and where the divider is, which
+ * the server keeps (`compare.divider`); null otherwise.
  */
 export function splitOf(compare) {
     if (compare?.mode !== "split" || !compare.a || compare.sides.length === 0) return null;
     const [left, right] = compare.swapped ? [compare.sides[0], compare.a] : [compare.a, compare.sides[0]];
-    return { left: left.path, right: right.path, leftLabel: left.label, rightLabel: right.label };
+    return {
+        left: left.path,
+        right: right.path,
+        leftLabel: left.label,
+        rightLabel: right.label,
+        position: compare.divider
+    };
 }
 
 /**

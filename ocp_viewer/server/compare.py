@@ -167,6 +167,9 @@ LABEL_LEADER = [0.0, 40.0]
 # apart from the default part colours and the black or grey edges.
 OVERLAY_EDGE_COLOR = "#0073ff"
 
+# Where split's divider starts, as a share of the view's width.
+SPLIT_MIDDLE = 0.5
+
 # The composed scenes kept; a few, so that flipping between versions finds them.
 MAX_CACHED = 8
 
@@ -226,6 +229,10 @@ class Comparison:
         # Whether A and B are swapped in the mode on screen; compare off
         # forgets it.
         self.swapped = False
+        # Where split's divider is, as a share of the view's width from its
+        # left edge: the page drags it and says where it left it, and every
+        # page and a reload draw it there. Kept while split stays on.
+        self.divider = SPLIT_MIDDLE
         # The page's camera when a mode that fits the view went on, which
         # leaving it restores.
         self._camera_before = None
@@ -291,6 +298,7 @@ class Comparison:
             "a": None if a is None else _side_entry(a, a),
             "sides": [{**_side_entry(side, a), "letter": side.letter} for side in lineup.sides] if lineup else [],
             "swapped": self.swapped,
+            "divider": self.divider,
             "modes": self.why_not(tabs),
             # The modes in which swap does something, which the toolbar
             # offers it in.
@@ -323,7 +331,8 @@ class Comparison:
         KEEP for a mode that keeps the camera; None, the fit the composed
         scene asks for, on entering one that fits the view (side by side),
         which remembers `page_camera`; that camera again on leaving it, to
-        off or to another mode. Off forgets a swap.
+        off or to another mode. Off forgets a swap; leaving split, the place
+        of its divider.
         """
         leaving_fit = self.mode is not None and not MODES[self.mode].keeps_camera
         entering_fit = mode is not None and not MODES[mode].keeps_camera
@@ -338,12 +347,18 @@ class Comparison:
         self.mode = mode
         if mode is None:
             self.swapped = False
+        if mode != SPLIT:
+            self.divider = SPLIT_MIDDLE
         return camera
 
     def swap(self):
         """Swap A and B in the mode on screen, or swap them back; nothing with compare off."""
         if self.mode is not None:
             self.swapped = not self.swapped
+
+    def move_divider(self, position):
+        """Put split's divider at `position`, a share of the view's width, kept within the view."""
+        self.divider = min(1.0, max(0.0, float(position)))
 
     # -- what the page draws ----------------------------------------------------
 
