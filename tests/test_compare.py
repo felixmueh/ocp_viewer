@@ -475,6 +475,29 @@ def backend_model(name):
     return {"model": {"id": "/Group", "parts": [{"id": f"/Group/{name}", "shape": {"obj": f"brep of {name}"}, "loc": None}]}}
 
 
+def test_a_show_that_changes_what_compare_can_draw_sends_the_toolbar_again(standalone):
+    """A plain show into a pinned tab of one version, in another project: its B-rep goes with its model."""
+    r = standalone()
+    with r.browser() as page:
+        r.python("D", model("v1"))
+        r.python("B", backend_model("v1"), reply=True)
+        r.python("D", model("v2", new_version=True))
+        r.python("B", backend_model("v2"), reply=True)
+        r.python("D", model("trolley", project="trolley"))  # only marks its tab
+        r.python("B", backend_model("trolley"), reply=True)
+        next_scene(page), next_scene(page)
+        tab_action(page, "pin", id=TROLLEY_MAIN)
+        tab_action(page, "compare", mode="split")
+        next_scene(page)
+        assert strip(page)["compare"]["modes"]["diff"] is None
+
+        r.python("D", model("trolley 2", project="trolley"))
+        next_scene(page)
+        assert strip(page)["compare"]["modes"]["diff"] == "diff needs B-rep (STEP or a shown model)"
+        r.python("B", backend_model("trolley 2"), reply=True)
+        assert strip(page)["compare"]["modes"]["diff"] is None
+
+
 def test_the_measure_tools_measure_both_sides_of_the_split_and_the_side_by_side_row(standalone, monkeypatch):
     r = standalone()
     loads = []

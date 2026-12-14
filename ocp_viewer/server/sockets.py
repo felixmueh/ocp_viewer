@@ -267,6 +267,10 @@ def _model(viewer, ws, payload):
     with viewer.scene_lock:
         comparing = viewer.compare.mode is not None and isinstance(message, dict) and message.get("type") == "data"
         compared = viewer.compare.drawn_identity(viewer.tabs) if comparing else None
+        # What the toolbar says, which a show into a compared tab may change
+        # without changing the strip: a plain show forgets the B-rep the
+        # diff needs until the new one arrives.
+        toolbar = viewer.compare.describe(viewer.tabs) if comparing else None
         tab = viewer.tabs.active_tab()
         measured = tab.backend if tab is not None else None
         relay, kept, changed = viewer.tabs.take_data(payload, message)
@@ -284,7 +288,7 @@ def _model(viewer, ws, payload):
                 show_active(viewer, KEEP)
         else:
             relayed = relay and _to_browser(viewer, payload, warn=False)
-        if changed:
+        if changed or (comparing and viewer.compare.describe(viewer.tabs) != toolbar):
             _to_browser(viewer, viewer.tabs_message(), warn=False)
     if relay and not relayed:
         _say_unrelayed(viewer, kept)
