@@ -10,17 +10,18 @@
  * reason the server gives ("no baseline: shift-click a tab").
  *
  * The keys, free in the viewer's keymap: `O` turns side by side on, and off
- * again, `w` split, `o` the edges overlay, `d` the boolean diff; each later
- * mode adds itself to `MODES`. `q` (or `⇄`) swaps A and B in the modes that
- * have sides (`SWAPS`); the server keeps the swap, and the text says the sides
- * in the order they are drawn, left first (in the overlay: the solid one first;
- * in the diff: the first is the one whose own volume is green).
+ * again, `w` split, `o` the edges overlay, `d` the boolean diff. `q` (or `⇄`)
+ * swaps A and B in the modes the server says swap does something in
+ * (`compare.swaps`); the server keeps the swap, and the text says the sides in
+ * the order they are drawn, left first (in the overlay: the solid one first; in
+ * the diff: the first is the one whose own volume is green).
  *
  * A mode the server computes in the background (the diff) is in
  * `compare.busy` meanwhile, and its button spins; the others stay usable.
  */
 
-// [mode, the button's text, its tooltip, its key], in the toolbar's order.
+// [mode, the button's text, its tooltip, its key], in the toolbar's order. The
+// modes are the server's (server/compare.py MODES); this is how the page shows them.
 const MODES = [
     ["side", "side by side", "Side by side: A and the pinned versions in a row", "O"],
     ["split", "split", "Split: A and B either side of a divider you drag", "w"],
@@ -28,8 +29,6 @@ const MODES = [
     ["diff", "diff", "Boolean diff: only in A green, only in B red, in both grey", "d"]
 ];
 
-// The modes in which swap exchanges A and B; it is greyed in the others.
-const SWAPS = new Set(["split", "overlay", "diff"]);
 const SWAP_KEY = "q";
 
 /**
@@ -63,20 +62,25 @@ export function createCompareBar({ element, send }) {
         else if (compare.modes[mode] === null) ask(mode);
     }
 
+    /** Whether swap does something in the mode on screen; it is greyed in the others. */
+    function swaps() {
+        return compare !== null && compare.swaps.includes(compare.mode);
+    }
+
     function swap() {
-        if (compare !== null && SWAPS.has(compare.mode)) send({ command: "tab", text: { action: "swap" } });
+        if (swaps()) send({ command: "tab", text: { action: "swap" } });
     }
 
     function button(className, text, title, onClick) {
-        const b = document.createElement("button");
-        b.className = className;
-        b.textContent = text;
-        b.title = title;
-        b.addEventListener("click", (event) => {
+        const element = document.createElement("button");
+        element.className = className;
+        element.textContent = text;
+        element.title = title;
+        element.addEventListener("click", (event) => {
             event.stopPropagation();
             onClick();
         });
-        return b;
+        return element;
     }
 
     document.addEventListener("keydown", (event) => {
@@ -112,20 +116,20 @@ export function createCompareBar({ element, send }) {
         what.className = "ocp-compare-what";
         // In the order the mode draws them: swapped, B comes first.
         const [a, b, ...rest] = [compare.a, ...compare.sides];
-        const order = compare.swapped && SWAPS.has(compare.mode) && b ? [b, a, ...rest] : [a, b, ...rest];
+        const order = compare.swapped && swaps() && b ? [b, a, ...rest] : [a, b, ...rest];
         const names = order.filter((side) => side !== null && side !== undefined).map((side) => side.label);
         what.textContent = reason === null ? names.join(" · ") : `${names.join(" · ")} · ${reason}`;
         element.append(what);
         for (const [mode, text, tooltip, key] of MODES) {
             const why = compare.modes[mode];
-            const b = button("ocp-compare-mode", text, `${why ?? tooltip}  ${key}`, () => toggle(mode));
-            b.classList.toggle("ocp-compare-mode-on", compare.mode === mode);
-            b.classList.toggle("ocp-compare-busy", compare.busy.includes(mode));
-            b.disabled = why !== null && compare.mode !== mode;
-            element.append(b);
+            const modeButton = button("ocp-compare-mode", text, `${why ?? tooltip}  ${key}`, () => toggle(mode));
+            modeButton.classList.toggle("ocp-compare-mode-on", compare.mode === mode);
+            modeButton.classList.toggle("ocp-compare-busy", compare.busy.includes(mode));
+            modeButton.disabled = why !== null && compare.mode !== mode;
+            element.append(modeButton);
         }
         const swapButton = button("ocp-compare-swap", "\u21c4", `Swap A and B  ${SWAP_KEY}`, swap);
-        swapButton.disabled = !SWAPS.has(compare.mode) || reason !== null;
+        swapButton.disabled = !swaps() || reason !== null;
         swapButton.classList.toggle("ocp-compare-mode-on", compare.swapped && !swapButton.disabled);
         element.append(swapButton);
         element.append(button("ocp-compare-off", "×", "Compare off", () => ask(null)));

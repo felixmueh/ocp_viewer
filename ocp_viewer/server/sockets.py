@@ -27,11 +27,14 @@ that registers later (`scene.py`).
 # limitations under the License.
 #
 
+from contextlib import contextmanager
+from types import SimpleNamespace
+
 import orjson
 from ocp_viewer_core.comms import MessageType
 from websockets.exceptions import ConnectionClosed
 
-from .compare import MODES, SWAP_IN_SCENE
+from .compare import MODES
 from .scene import CAMERA_KEYS, KEEP
 from .screenshot import save_png_data_url
 
@@ -119,6 +122,27 @@ def screen_scene(viewer):
     return tab.scene
 
 
+@contextmanager
+def _redrawn_if_changed(viewer):
+    """Send the page the scene on screen again if what happens in the block changed it.
+
+    For what changes the comparison's state (a mode, a swap, a finished
+    diff), which the scene on screen may or may not depend on: the Scene
+    objects are kept while what they draw stays (compare.py), so an
+    unchanged one means there is nothing new to draw. The block may set
+    `.camera` on what it is given to where the page's camera goes (KEEP
+    unless it does); a camera that moves is sent with the scene, changed or
+    not. After the block, `.sent` says whether the scene was sent. Under the
+    scene lock.
+    """
+    redraw = SimpleNamespace(camera=KEEP, sent=False)
+    before = screen_scene(viewer)
+    yield redraw
+    if redraw.camera != KEEP or screen_scene(viewer) is not before:
+        show_active(viewer, redraw.camera)
+        redraw.sent = True
+
+
 def _computed(viewer, apply):
     """A comparison computed in the background (a diff) is done: `apply()` keeps it; draw it if it is on screen.
 
@@ -126,10 +150,8 @@ def _computed(viewer, apply):
     button stops spinning.
     """
     with viewer.scene_lock:
-        before = screen_scene(viewer)
-        apply()
-        if screen_scene(viewer) is not before:
-            show_active(viewer, KEEP)
+        with _redrawn_if_changed(viewer):
+            apply()
         send_tabs(viewer)
 
 
@@ -161,7 +183,7 @@ def screen_backend(viewer):
         if model is not None:
             return model
     tab = viewer.tabs.active_tab()
-    return orjson.loads(tab.backend)["model"] if tab is not None and tab.backend is not None else None
+    return tab.version.backend_model() if tab is not None else None
 
 
 def page_camera(viewer):
@@ -244,19 +266,19 @@ def _model(viewer, ws, payload):
     message = _decode(payload)
     with viewer.scene_lock:
         comparing = viewer.compare.mode is not None and isinstance(message, dict) and message.get("type") == "data"
-        compared = viewer.compare.key(viewer.tabs) if comparing else None
+        compared = viewer.compare.drawn_identity(viewer.tabs) if comparing else None
         tab = viewer.tabs.active_tab()
         measured = tab.backend if tab is not None else None
         relay, kept, changed = viewer.tabs.take_data(payload, message)
         tab = viewer.tabs.active_tab()
         if not comparing and tab is not None and tab.backend is not None and tab.backend is not measured:
             # The model's backend model arrived first (`Tabs.take_backend`).
-            _load_backend(viewer, orjson.loads(tab.backend)["model"])
+            _load_backend(viewer, tab.version.backend_model())
         if comparing:
             # The page draws the comparison, not the tab: it is drawn again
             # when the model went into A or a pinned version, keeping the
             # camera, and the model itself is never relayed.
-            relay = viewer.compare.key(viewer.tabs) != compared
+            relay = viewer.compare.drawn_identity(viewer.tabs) != compared
             relayed = relay and viewer.browser is not None
             if relay:
                 show_active(viewer, KEEP)
@@ -299,10 +321,13 @@ def _backend(viewer, ws, payload):
     the B-rep: it starts now, or is drawn now when it is cached.
     """
     with viewer.scene_lock:
-        before, compared = screen_scene(viewer), viewer.compare.describe(viewer.tabs)
-        on_screen = viewer.tabs.take_backend(payload)
-        if screen_scene(viewer) is not before:
-            show_active(viewer, KEEP)
+        compared = viewer.compare.describe(viewer.tabs)
+        with _redrawn_if_changed(viewer) as redraw:
+            on_screen = viewer.tabs.take_backend(payload)
+        if redraw.sent:
+            # The B-rep started or finished the diff on screen: drawn, and
+            # its measure model loaded, by show_active.
+            pass
         elif viewer.compare.draws_backend(viewer.tabs, payload):
             _load_backend(viewer, screen_backend(viewer))
         elif on_screen and (viewer.compare.mode is None or viewer.compare.backend(viewer.tabs) is None):
@@ -392,12 +417,10 @@ def _follow_compare(viewer):
 def _compare(viewer, mode):
     """Turn compare on in `mode`, or off with None: the page draws the comparison, or A again.
 
-    Turning on a mode that fits the view (side by side) remembers the page's
-    camera, which leaving that mode restores, to off or to another mode; the
-    other modes keep the camera (`compare.Mode.keeps_camera`). A mode that
+    The camera goes where the mode says (`Comparison.switch`). A mode that
     cannot be drawn (no baseline) is not turned on; the toolbar is greyed for
-    it anyway. Off forgets a swap. A switch that keeps the camera and draws
-    the same scene sends none: A stays on screen while its diff is computed.
+    it anyway. A switch that keeps the camera and draws the same scene sends
+    none: A stays on screen while its diff is computed.
     """
     compare = viewer.compare
     if mode == compare.mode:
@@ -405,23 +428,8 @@ def _compare(viewer, mode):
     if mode is not None and (mode not in MODES or compare.why_not(viewer.tabs)[mode] is not None):
         print(f"Warning: the compare mode {mode!r} cannot be drawn now")
         return
-    leaving_fit = compare.mode is not None and not MODES[compare.mode].keeps_camera
-    entering_fit = mode is not None and not MODES[mode].keeps_camera
-    if entering_fit:
-        if not leaving_fit:
-            compare.camera_before = page_camera(viewer)
-        # The camera the composed scene asks for: a fit.
-        camera = None
-    elif leaving_fit:
-        camera, compare.camera_before = compare.camera_before, None
-    else:
-        camera = KEEP
-    before = screen_scene(viewer)
-    compare.mode = mode
-    if mode is None:
-        compare.swapped = False
-    if camera != KEEP or screen_scene(viewer) is not before:
-        show_active(viewer, camera)
+    with _redrawn_if_changed(viewer) as redraw:
+        redraw.camera = compare.switch(mode, page_camera(viewer))
     send_tabs(viewer)
 
 
@@ -429,15 +437,12 @@ def _swap(viewer):
     """Swap A and B in the comparison, or swap them back; nothing with compare off.
 
     The page reads the swap from the `tabs` message; a mode whose scene
-    depends on it (`compare.SWAP_IN_SCENE`) is drawn again, keeping the camera.
+    depends on it (`compare.Swap.IN_SCENE`) is drawn again, keeping the camera.
     """
-    compare = viewer.compare
-    if compare.mode is None:
+    if viewer.compare.mode is None:
         return
-    before = screen_scene(viewer)
-    compare.swapped = not compare.swapped
-    if MODES[compare.mode].swap == SWAP_IN_SCENE and screen_scene(viewer) is not before:
-        show_active(viewer, KEEP)
+    with _redrawn_if_changed(viewer):
+        viewer.compare.swap()
     send_tabs(viewer)
 
 

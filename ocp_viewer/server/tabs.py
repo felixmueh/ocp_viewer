@@ -81,6 +81,9 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import orjson
+
+from ..files import MESH_SUFFIXES
 from .scene import KEEP, Scene
 
 # The tab a show goes to when it names none.
@@ -167,6 +170,10 @@ class Version:
             return self.name
         return time.strftime("%H:%M:%S", time.localtime(self.time))
 
+    def backend_model(self):
+        """The model in the backend message, decoded, for the measure tools; None until it has arrived."""
+        return orjson.loads(self.backend)["model"] if self.backend is not None else None
+
 
 @dataclass
 class Tab:
@@ -197,8 +204,18 @@ class Tab:
         return self.versions[self.version_index].scene
 
     @property
+    def version(self):
+        """The version on screen."""
+        return self.versions[self.version_index]
+
+    @property
     def backend(self):
-        return self.versions[self.version_index].backend
+        return self.version.backend
+
+    @property
+    def holds_mesh(self):
+        """Whether it is a file tab of triangles (STL, 3MF, GLB), which has no B-rep for booleans."""
+        return self.kind == FILE and self.path is not None and self.path.suffix.lower() in MESH_SUFFIXES
 
     def newest(self):
         return self.version_index == len(self.versions) - 1
@@ -317,11 +334,14 @@ class Tabs:
         tab = self._tabs.get(name)
         if tab is None:
             return False
-        if any(pinned == name for pinned, _version in self.pins):
-            self.pins = [(pinned, version) for pinned, version in self.pins if pinned != name]
+        if self.pin_letter(name) is not None:
+            self._unpin(name)
         else:
-            self.pins.append((name, tab.versions[tab.version_index]))
+            self.pins.append((name, tab.version))
         return True
+
+    def _unpin(self, name):
+        self.pins = [(pinned, version) for pinned, version in self.pins if pinned != name]
 
     def pin_letter(self, name):
         """The letter of the tab's pin, or None: B, C, ... in the order of the pins, since A is the tab on screen."""
@@ -544,7 +564,7 @@ class Tabs:
         index = row.index(name)
         projects = self.projects()
         del self._tabs[name]
-        self.pins = [(pinned, version) for pinned, version in self.pins if pinned != name]
+        self._unpin(name)
         row.remove(name)
         if self._last_model == name:
             self._last_model = None

@@ -431,7 +431,9 @@ def test_swap_exchanges_the_sides_of_the_split_without_drawing_again(standalone)
         next_scene(page)
         strip(page)
         tab_action(page, "swap")
-        assert strip(page)["compare"]["swapped"] is True, "the page draws B on the left now"
+        compare = strip(page)["compare"]
+        assert compare["swapped"] is True, "the page draws B on the left now"
+        assert compare["swaps"] == ["split", "overlay", "diff"], "the modes the toolbar offers swap in"
 
         tab_action(page, "compare", mode="side")
         next_scene(page)

@@ -38,10 +38,11 @@ three booleans on the versions' B-reps, which take seconds and so run in a
 worker process (diff.py) while A stays on screen.
 
 Swap exchanges A and B in the mode on screen (`Comparison.swapped`): which
-side of the split each is on, and for the later modes which is solid or which
-way the diff reads. A mode says what swap does in it (`Mode.swap`): the page
-swaps split's sides by itself, from the `tabs` message, without a new scene;
-the overlay is composed again, with B solid and A's edges over it.
+side of the split each is on, which is solid in the overlay, which way the
+diff reads. A mode says what swap does in it (`Mode.swap`): the page swaps
+split's sides by itself, from the `tabs` message, without a new scene; the
+overlay is composed again, with B solid and A's edges over it, and the diff
+drawn again from the same booleans, its cuts' colours the other way round.
 
 The camera: entering side by side fits the view to the row, and leaving it
 restores the page's camera from before. The other modes keep the camera
@@ -69,42 +70,75 @@ not compose either again.
 #
 
 import copy
+from collections.abc import Callable
 from dataclasses import dataclass
+from enum import Enum
 
 import orjson
 
-from ..files import MESH_SUFFIXES
 from .diff import DiffResult, Worker
 from .scene import CAMERA_KEYS, KEEP, Scene
-from .tabs import FILE, Tab
+from .tabs import Tab
 
-# What swap does in a mode (`Mode.swap`): the page draws the swapped sides by
-# itself, from the `tabs` message; or the mode's scene is composed again.
-SWAP_IN_PAGE = "page"
-SWAP_IN_SCENE = "scene"
+
+class Swap(Enum):
+    """What swap does in a mode (`Mode.swap`)."""
+
+    # Nothing: the mode has no two sides to exchange (side by side).
+    NOTHING = "nothing"
+    # The page draws the sides the other way round by itself, from the `tabs`
+    # message, without a new scene (split).
+    IN_PAGE = "page"
+    # The mode's scene is composed again, the other way round (the overlay,
+    # the diff).
+    IN_SCENE = "scene"
 
 
 @dataclass(frozen=True)
 class Mode:
-    """How a compare mode behaves, besides what it draws."""
+    """How a compare mode behaves: its camera, its swap, and how its scene is made."""
 
     # Whether turning it on keeps the page's camera; otherwise it fits the
     # view to what it draws, and leaving it restores the camera from before.
     keeps_camera: bool
-    # What swap does in it: SWAP_IN_PAGE, SWAP_IN_SCENE, or None for nothing.
-    swap: str | None = None
+    swap: Swap
+    # Composes its scene from the model messages of A and the sides it draws,
+    # A's first, their labels, and whether A and B are swapped: a model
+    # message. None for a mode made from the versions' B-reps in the worker
+    # process instead (the diff), which needs a B-rep on either side.
+    compose: Callable[[list, list, bool], dict] | None = None
+    # Whether it draws every side (side by side), or A and B, the first.
+    every_side: bool = False
+
+    @property
+    def from_breps(self):
+        return self.compose is None
 
 
 SIDE = "side"
 SPLIT = "split"
 OVERLAY = "overlay"
 DIFF = "diff"
-# The modes in the order the toolbar shows them; each later mode adds itself.
+# The modes in the order the toolbar shows them. The composing functions are
+# defined further down, past the comparison that uses them.
 MODES = {
-    SIDE: Mode(keeps_camera=False),
-    SPLIT: Mode(keeps_camera=True, swap=SWAP_IN_PAGE),
-    OVERLAY: Mode(keeps_camera=True, swap=SWAP_IN_SCENE),
-    DIFF: Mode(keeps_camera=True, swap=SWAP_IN_SCENE),
+    SIDE: Mode(
+        keeps_camera=False,
+        swap=Swap.NOTHING,
+        compose=lambda messages, labels, _swapped: side_by_side(messages, labels),
+        every_side=True,
+    ),
+    SPLIT: Mode(
+        keeps_camera=True,
+        swap=Swap.IN_PAGE,
+        compose=lambda messages, labels, _swapped: split(messages, labels),
+    ),
+    OVERLAY: Mode(
+        keeps_camera=True,
+        swap=Swap.IN_SCENE,
+        compose=lambda messages, labels, swapped: overlay(messages, labels, solid=1 if swapped else 0),
+    ),
+    DIFF: Mode(keeps_camera=True, swap=Swap.IN_SCENE),
 }
 
 NO_BASELINE = "no baseline: shift-click a tab"
@@ -141,21 +175,56 @@ class Side:
     def version(self):
         return self.tab.versions[self.index]
 
+    def label(self, a):
+        """What the toolbar and the label over the side call it, next to A: `B main 2/3`.
+
+        The version only when the tab has several, the project only when it is
+        not A's.
+        """
+        name = self.tab.label()
+        if self is not a and self.tab.project != a.tab.project:
+            name = f"{self.tab.project}: {name}"
+        if len(self.tab.versions) > 1:
+            name += f" {self.index + 1}/{len(self.tab.versions)}"
+        return f"{self.letter} {name}"
+
+    @property
+    def has_brep(self):
+        """Whether the diff can read it. One without a B-rep may be one whose model has just
+        arrived, its B-rep still on the way: the toolbar is sent again when it is there
+        (sockets._backend)."""
+        return not self.tab.holds_mesh and self.version.backend is not None
+
+
+@dataclass
+class Lineup:
+    """What is compared now: A, and the sides in order (B, C, ...)."""
+
+    a: Side
+    sides: list[Side]
+
+    @property
+    def b(self):
+        """The side the two-sided modes compare A with; None without one."""
+        return self.sides[0] if self.sides else None
+
 
 class Comparison:
     """Whether compare is on and in which mode, the camera to return to, and the composed scenes."""
 
     def __init__(self):
-        self.mode = None
+        # The mode on screen, a key of MODES, or None with compare off.
+        self.mode: str | None = None
         # Whether A and B are swapped in the mode on screen; compare off
         # forgets it.
         self.swapped = False
-        # The page's camera when compare went on, which leaving it restores.
-        self.camera_before = None
-        # (mode, the scenes of A and the sides) -> the composed Scene. The key
-        # holds the Scene objects, compared by identity: a plain show replaces
-        # a version's scene with a new object, so the key moves with it.
-        self._cache = {}
+        # The page's camera when a mode that fits the view went on, which
+        # leaving it restores.
+        self._camera_before = None
+        # drawn_identity -> (the composed Scene, its groups). The key holds
+        # the Scene objects, compared by identity: a plain show replaces a
+        # version's scene with a new object, so the key moves with it.
+        self._composed_scenes = {}
         # The diffs, by the pair of backend messages, in either order
         # (`_diff_key`): one result serves A and B both ways round, and swap
         # only recolours it. Keyed on the B-rep, not the version: a plain
@@ -176,11 +245,11 @@ class Comparison:
 
     # -- what is compared ------------------------------------------------------
 
-    def sides(self, tabs):
-        """(A, the sides): A as a `Side` lettered "A", or None with nothing on screen; the sides in order."""
+    def lineup(self, tabs):
+        """A, lettered "A", and the sides in order; None with nothing on screen."""
         tab = tabs.active_tab()
         if tab is None:
-            return None, []
+            return None
         a = Side(tab, tab.version_index, "A")
         pinned = [
             Side(tabs.get(name), tabs.get(name).versions.index(version), tabs.pin_letter(name))
@@ -188,76 +257,95 @@ class Comparison:
             if version is not a.version
         ]
         if pinned:
-            return a, pinned
+            return Lineup(a, pinned)
         if a.index > 0:
-            return a, [Side(tab, a.index - 1, "B")]
-        return a, []
-
-    def label(self, side, a):
-        """What the toolbar and the label over the side call it: `B main 2/3`.
-
-        The version only when the tab has several, the project only when it is
-        not A's.
-        """
-        tab = side.tab
-        name = tab.label()
-        if side is not a and tab.project != a.tab.project:
-            name = f"{tab.project}: {name}"
-        if len(tab.versions) > 1:
-            name += f" {side.index + 1}/{len(tab.versions)}"
-        return f"{side.letter} {name}"
+            return Lineup(a, [Side(tab, a.index - 1, "B")])
+        return Lineup(a, [])
 
     def why_not(self, tabs):
         """{mode: None when it can be drawn, else why not}, for the toolbar."""
-        a, sides = self.sides(tabs)
-        reason = NOTHING_ON_SCREEN if a is None else (NO_BASELINE if not sides else None)
-        reasons = {mode: reason for mode in MODES}
+        lineup = self.lineup(tabs)
+        reason = NOTHING_ON_SCREEN if lineup is None else (NO_BASELINE if lineup.b is None else None)
+        reasons = {name: reason for name in MODES}
         if reason is None:
-            reasons[DIFF] = self._why_no_diff(a, sides[0])
+            for name, mode in MODES.items():
+                if mode.from_breps:
+                    reasons[name] = self._why_no_diff(lineup)
         return reasons
 
     def describe(self, tabs):
         """The `compare` entry of the `tabs` message."""
-        a, sides = self.sides(tabs)
+        lineup = self.lineup(tabs)
+        a = lineup.a if lineup is not None else None
+        computing = lineup is not None and lineup.b is not None and self._diff_key(lineup) in self._computing
         return {
             "mode": self.mode,
-            "a": None if a is None else self._side_entry(a, a),
-            "sides": [{**self._side_entry(side, a), "letter": side.letter} for side in sides],
+            "a": None if a is None else _side_entry(a, a),
+            "sides": [{**_side_entry(side, a), "letter": side.letter} for side in lineup.sides] if lineup else [],
             "swapped": self.swapped,
             "modes": self.why_not(tabs),
+            # The modes in which swap does something, which the toolbar
+            # offers it in.
+            "swaps": [name for name, mode in MODES.items() if mode.swap is not Swap.NOTHING],
             # The modes being computed in the background for what is compared
             # now, whichever mode is on screen: the diff's button spins.
-            "busy": [DIFF] if sides and self._diff_key(a, sides[0]) in self._computing else [],
+            "busy": [name for name, mode in MODES.items() if mode.from_breps] if computing else [],
         }
 
     def stop(self):
         """End the diff's worker process, for a server that stops."""
         self._worker.stop()
 
-    def _side_entry(self, side, a):
-        """A side in the `compare` entry; `path` is the id of its group in the composed scene, if the mode draws it."""
-        label = self.label(side, a)
-        return {"id": side.tab.name, "index": side.index, "label": label, "path": group_path(label)}
+    # -- what the page asks -----------------------------------------------------
+
+    def switch(self, mode, page_camera):
+        """Turn compare on in `mode`, or off with None; where the page's camera goes.
+
+        KEEP for a mode that keeps the camera; None, the fit the composed
+        scene asks for, on entering one that fits the view (side by side),
+        which remembers `page_camera`; that camera again on leaving it, to
+        off or to another mode. Off forgets a swap.
+        """
+        leaving_fit = self.mode is not None and not MODES[self.mode].keeps_camera
+        entering_fit = mode is not None and not MODES[mode].keeps_camera
+        if entering_fit:
+            if not leaving_fit:
+                self._camera_before = page_camera
+            camera = None
+        elif leaving_fit:
+            camera, self._camera_before = self._camera_before, None
+        else:
+            camera = KEEP
+        self.mode = mode
+        if mode is None:
+            self.swapped = False
+        return camera
+
+    def swap(self):
+        """Swap A and B in the mode on screen, or swap them back; nothing with compare off."""
+        if self.mode is not None:
+            self.swapped = not self.swapped
 
     # -- what the page draws ----------------------------------------------------
 
-    def key(self, tabs):
+    def drawn_identity(self, tabs):
         """What the page draws while compare is on: the mode, and the scenes and labels of A and the sides.
 
         The Scene objects, compared by identity: a show into a version
         replaces its scene with a new object, so a show into A's tab or a
-        pinned one moves the key, and a show into any other tab does not.
+        pinned one changes it, and a show into any other tab does not.
         The labels, since a new version in a pinned tab renames its side
         (`2/2` becomes `2/3`), and an unpin re-letters the pins after it.
+        The swap, in a mode whose scene it changes.
         """
-        a, sides = self.sides(tabs)
-        everyone = [a, *sides] if a is not None else []
-        swapped = self.mode is not None and MODES[self.mode].swap == SWAP_IN_SCENE and self.swapped
+        lineup = self.lineup(tabs)
+        everyone = [lineup.a, *lineup.sides] if lineup is not None else []
+        swapped = self.mode is not None and MODES[self.mode].swap is Swap.IN_SCENE and self.swapped
         return (
             self.mode,
             swapped,
             *(side.version.scene for side in everyone),
-            *(self.label(side, a) for side in everyone),
+            *(side.label(lineup.a) for side in everyone),
         )
 
     def scene(self, tabs, ready=None):
@@ -268,17 +356,17 @@ class Comparison:
         must call `apply()`, which stores the result, under the lock it holds
         around this call (the server's scene lock).
         """
-        a, sides = self.sides(tabs)
-        if a is None:
+        lineup = self.lineup(tabs)
+        if lineup is None:
             return None
-        if self.why_not(tabs)[self.mode] is not None:
+        if self.mode is None or self.why_not(tabs)[self.mode] is not None:
             # Nothing to compare A with, or not in this mode: A alone, as
             # without compare. The toolbar says why.
-            return a.version.scene
-        if self.mode == DIFF:
-            drawn = self._drawn_diff(a, sides[0], ready)
-            return a.version.scene if drawn is None else drawn[0]
-        return self._composed(tabs, a, sides)[0]
+            return lineup.a.version.scene
+        if MODES[self.mode].from_breps:
+            drawn = self._drawn_diff(lineup, ready)
+            return lineup.a.version.scene if drawn is None else drawn[0]
+        return self._composed(tabs, lineup)[0]
 
     def backend(self, tabs):
         """The measure tools' model for the composed scene on screen, or None when none is composed.
@@ -294,17 +382,17 @@ class Comparison:
         The diff has a model of its own, which the worker made with it; while
         it is computed, A is drawn, and measured as A (None here).
         """
-        a, sides = self.sides(tabs)
-        if a is None or not sides:
+        lineup = self.lineup(tabs)
+        if self.mode is None or lineup is None or lineup.b is None:
             return None
-        if self.mode == DIFF:
-            drawn = self._drawn_diff(a, sides[0])
+        if MODES[self.mode].from_breps:
+            drawn = self._drawn_diff(lineup)
             return None if drawn is None else drawn[1]
         parts = []
-        for version, path, offset in self._composed(tabs, a, sides)[1]:
-            if version.backend is None:
+        for version, path, offset in self._composed(tabs, lineup)[1]:
+            model = version.backend_model()
+            if model is None:
                 continue
-            model = orjson.loads(version.backend)["model"]
             _rebase(model, path, 0)
             if offset:
                 _move_leaves(model, offset)
@@ -316,67 +404,59 @@ class Comparison:
 
         By identity: `Tabs.take_backend` keeps the payload in its version.
         """
-        a, sides = self.sides(tabs)
-        if self.mode in (None, DIFF) or a is None or not sides:
+        lineup = self.lineup(tabs)
+        if self.mode is None or MODES[self.mode].from_breps or lineup is None or lineup.b is None:
             return False
-        return any(version.backend is payload for version, _path, _offset in self._composed(tabs, a, sides)[1])
+        return any(version.backend is payload for version, _path, _offset in self._composed(tabs, lineup)[1])
 
-    def _composed(self, tabs, a, sides):
+    def _composed(self, tabs, lineup):
         """(the composed Scene, its groups as (Version, path, x offset)), from the cache or composed now."""
-        key = self.key(tabs)
-        composed = self._cache.get(key)
+        identity = self.drawn_identity(tabs)
+        composed = self._composed_scenes.get(identity)
         if composed is None:
-            composed = self._compose(a, sides)
-            _keep(self._cache, key, composed)
+            composed = self._compose(lineup)
+            _keep(self._composed_scenes, identity, composed)
         return composed
 
-    def _compose(self, a, sides):
+    def _compose(self, lineup):
         """The scene of the mode on screen, as a model message in a Scene of its own, and its groups."""
-        # Side by side shows A and all the sides; the others A and the first.
-        everyone = [a, *sides] if self.mode == SIDE else [a, sides[0]]
-        messages = [side.version.scene.model() for side in everyone]
+        assert self.mode is not None, "composed only while compare is on"
+        mode = MODES[self.mode]
+        drawn = [lineup.a, *lineup.sides] if mode.every_side else [lineup.a, lineup.b]
+        messages = [side.version.scene.model() for side in drawn]
         if any(message is None for message in messages):
             # A side was cleared: nothing to lay out but A.
-            return a.version.scene, []
-        labels = [self.label(side, a) for side in everyone]
-        if self.mode == SIDE:
-            composed = side_by_side(messages, labels)
-        elif self.mode == OVERLAY:
-            composed = overlay(messages, labels, solid=1 if self.swapped else 0)
-        else:
-            composed = split(messages, labels)
+            return lineup.a.version.scene, []
+        labels = [side.label(lineup.a) for side in drawn]
+        assert mode.compose is not None, "a mode made from B-reps is drawn by _drawn_diff"
+        composed = mode.compose(messages, labels, self.swapped)
         scene = Scene()
         scene.take_data(orjson.dumps(composed).decode("utf-8"), composed)
         groups = [
             (side.version, group["id"], group["loc"][0][0])
-            for side, group in zip(everyone, composed["data"]["shapes"]["parts"])
+            for side, group in zip(drawn, composed["data"]["shapes"]["parts"])
         ]
         return scene, groups
 
     # -- the boolean diff ---------------------------------------------------------
 
-    def _diff_key(self, a, b):
-        return frozenset((a.version.backend, b.version.backend))
+    def _diff_key(self, lineup):
+        return frozenset((lineup.a.version.backend, lineup.b.version.backend))
 
-    def _why_no_diff(self, a, b):
-        for side in (a, b):
-            path = side.tab.path
-            mesh = side.tab.kind == FILE and path is not None and path.suffix.lower() in MESH_SUFFIXES
-            if mesh or side.version.backend is None:
-                # A version without a B-rep may be one whose model has just
-                # arrived, its B-rep still on the way: the toolbar is sent
-                # again when it is there (sockets._backend).
-                return NEEDS_BREP
-        result = self._diffs.get(self._diff_key(a, b))
+    def _why_no_diff(self, lineup):
+        if not (lineup.a.has_brep and lineup.b.has_brep):
+            return NEEDS_BREP
+        result = self._diffs.get(self._diff_key(lineup))
         return None if result is None else result.error
 
-    def _drawn_diff(self, a, b, ready=None):
+    def _drawn_diff(self, lineup, ready=None):
         """The diff of A and B as drawn now, (Scene, measure model), if it is computed; else None.
 
         With `ready`, a diff that is neither computed nor being computed is
         started (`scene`).
         """
-        key = self._diff_key(a, b)
+        a, b = lineup.a, lineup.b
+        key = self._diff_key(lineup)
         result = self._diffs.get(key)
         if result is None:
             if ready is not None and key not in self._computing:
@@ -419,6 +499,12 @@ class Comparison:
             data, measured = result
             kept = DiffResult(first_backend, data, measured)
         _keep(self._diffs, key, kept)
+
+
+def _side_entry(side, a):
+    """A side in the `compare` entry; `path` is the id of its group in the composed scene, if the mode draws it."""
+    label = side.label(a)
+    return {"id": side.tab.name, "index": side.index, "label": label, "path": group_path(label)}
 
 
 def _keep(cache, key, value):
@@ -487,15 +573,22 @@ def split(messages, labels):
     Nothing is moved: the page draws A's group on one side of its divider and
     B's on the other, through one camera, so a part that moved shows as a jump
     at the divider. The labels are the divider's, not the model's.
+    """
+    return _at_one_place(messages, labels)
+
+
+def _at_one_place(messages, labels):
+    """One model message with A's and B's models at the same place, for split and the overlay.
+
     The annotations are A's only, which are A's to keep where they are; B's
-    would land over A's side.
+    would land over A's side. The camera stays where the page has it
+    (sockets._compare sends the scene with KEEP); a page that opens later
+    gets a reset, as for any kept show.
     """
     merged = _merge(messages, labels, [0.0] * len(messages))
     a_annotations = messages[0]["data"]["shapes"].get("annotations")
     if a_annotations:
         merged["data"]["shapes"]["annotations"] = a_annotations
-    # The camera stays where the page has it (sockets._compare sends the
-    # scene with KEEP); a page that opens later gets a reset, as for any kept show.
     merged["config"]["resetCamera"] = "keep"
     return merged
 
@@ -519,18 +612,13 @@ def overlay(messages, labels, solid):
     The page restores the tree states it had for the ids that are still there,
     which after a swap are the same ids with faces and edges the other way
     round; the states go in the config too, which the page applies instead.
-    The annotations are A's only, as in split.
     """
-    merged = _merge(messages, labels, [0.0] * len(messages))
+    merged = _at_one_place(messages, labels)
     groups = merged["data"]["shapes"]["parts"]
     for position, group in enumerate(groups):
         if position != solid:
             _edges_only(group, OVERLAY_EDGE_COLOR)
-    a_annotations = messages[0]["data"]["shapes"].get("annotations")
-    if a_annotations:
-        merged["data"]["shapes"]["annotations"] = a_annotations
     merged["config"]["states"] = _states(merged["data"]["shapes"])
-    merged["config"]["resetCamera"] = "keep"
     return merged
 
 
