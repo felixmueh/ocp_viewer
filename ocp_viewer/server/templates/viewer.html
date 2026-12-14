@@ -40,7 +40,7 @@ limitations under the License.
             import { createPage } from "./static/js/ocp-viewer-core/index.js";
             import { Comms } from "./static/js/comms.js";
             import { createTabStrip } from "./static/js/tab-strip.js";
-            import { createCompareBar } from "./static/js/compare-bar.js";
+            import { createCompareBar, splitOf } from "./static/js/compare-bar.js";
 
             // The page is ocp-viewer-core's, the same one ocp_vscode's webview
             // builds. What is left here is how this host starts: the settings
@@ -84,12 +84,18 @@ limitations under the License.
             // `?spacemouse=0` in the address turns it off, and
             // `?spacemouse=wss://host:port/` dials a driver elsewhere.
             const spaceMouse = new URLSearchParams(location.search).get("spacemouse");
+            // The compare split the server asked for last (compare-bar.js
+            // splitOf), and the viewer to draw it, once the core has built one.
+            let split = null;
+            let pageViewer = null;
             class PageViewer extends Viewer {
                 constructor(...args) {
                     super(...args);
                     if (spaceMouse !== "0") {
                         this.setSpaceMouse(true, spaceMouse ? { url: spaceMouse } : {});
                     }
+                    pageViewer = this;
+                    this.setSplit(split);
                 }
             }
 
@@ -163,6 +169,14 @@ limitations under the License.
                     const message = JSON.parse(event.data);
                     tabStrip.handle(message);
                     compareBar.handle(message.compare);
+                    // The renderer finds the split's groups in whatever
+                    // model it has, so this may come before or after the
+                    // composed scene; the divider keeps its place meanwhile.
+                    const next = splitOf(message.compare);
+                    if (JSON.stringify(next) !== JSON.stringify(split)) {
+                        split = next;
+                        pageViewer?.setSplit(split);
+                    }
                 }
             });
 

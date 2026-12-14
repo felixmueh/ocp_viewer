@@ -31,7 +31,7 @@ import orjson
 from ocp_viewer_core.comms import MessageType
 from websockets.exceptions import ConnectionClosed
 
-from .compare import MODES
+from .compare import MODES, SWAP_IN_SCENE
 from .scene import CAMERA_KEYS, KEEP
 from .screenshot import save_png_data_url
 
@@ -124,8 +124,8 @@ def show_active(viewer, camera=KEEP):
 
     `camera` is where the page's camera goes (`Scene.messages`), as the switch
     that put the tab on screen decided. Closing the last tab leaves an empty
-    view. While compare is on, the scene is the comparison's; the backend
-    still measures A, which stays where it is in every mode.
+    view. While compare is on, the scene is the comparison's, and so is the
+    backend's model.
     """
     with viewer.scene_lock:
         tab = viewer.tabs.active_tab()
@@ -134,9 +134,20 @@ def show_active(viewer, camera=KEEP):
             return
         for message in screen_scene(viewer).messages(camera=camera):
             _to_browser(viewer, message, warn=False)
-        if tab.backend is not None:
-            _load_backend(viewer, tab.backend)
+        model = screen_backend(viewer)
+        if model is not None:
+            _load_backend(viewer, model)
         viewer.status.pop("lastPick", None)
+
+
+def screen_backend(viewer):
+    """The measure tools' model for what the page draws: the comparison's while compare composes one, else the active tab's."""
+    if viewer.compare.mode is not None:
+        model = viewer.compare.backend(viewer.tabs)
+        if model is not None:
+            return model
+    tab = viewer.tabs.active_tab()
+    return orjson.loads(tab.backend)["model"] if tab is not None and tab.backend is not None else None
 
 
 def page_camera(viewer):
@@ -151,8 +162,8 @@ def send_tabs(viewer, notice=None):
         _to_browser(viewer, viewer.tabs_message(notice), warn=False)
 
 
-def _load_backend(viewer, payload):
-    viewer.backend.handle_event(orjson.loads(payload)["model"], MessageType.DATA)
+def _load_backend(viewer, model):
+    viewer.backend.handle_event(model, MessageType.DATA)
 
 
 def _command(viewer, ws, payload):
@@ -263,11 +274,17 @@ def _backend(viewer, ws, payload):
     """The model the measure tools work on, which `show()` sends after its model message.
 
     Loaded now when its tab is on screen, and kept with the tab for when the
-    page switches to it.
+    page switches to it. While compare is on and its version is compared, the
+    comparison's model is loaded again, with it.
     """
     with viewer.scene_lock:
-        if viewer.tabs.take_backend(payload):
-            _load_backend(viewer, payload)
+        on_screen = viewer.tabs.take_backend(payload)
+        if viewer.compare.draws_backend(viewer.tabs, payload):
+            _load_backend(viewer, screen_backend(viewer))
+        elif on_screen and (viewer.compare.mode is None or viewer.compare.backend(viewer.tabs) is None):
+            # The page draws the tab's own scene (or compare has nothing
+            # composed): its backend model as it came.
+            _load_backend(viewer, orjson.loads(payload)["model"])
     ws.send(orjson.dumps({"ok": True}))
 
 
@@ -278,7 +295,7 @@ def _tab(viewer, request):
     or `{"action": "move_project", "project": id, "index": index}`, a project dragged in the project row,
     or `{"action": "pin", "id": name}`, a shift-click that pins the tab at its version on screen into the
     comparison or unpins it, or `{"action": "compare", "mode": mode}`, compare on in a mode (`compare.MODES`)
-    or off with None.
+    or off with None, or `{"action": "swap"}`, A and B swapped in the mode on screen.
 
     A project in the strip's top row is selected by its tab: the strip sends
     the id the `tabs` message gave the project.
@@ -323,6 +340,9 @@ def _tab(viewer, request):
         elif action == "compare":
             _compare(viewer, request.get("mode"))
             return
+        elif action == "swap":
+            _swap(viewer)
+            return
         else:
             print(f"Warning: unknown tab action {action!r}")
             return
@@ -346,9 +366,11 @@ def _follow_compare(viewer):
 def _compare(viewer, mode):
     """Turn compare on in `mode`, or off with None: the page draws the comparison, or A again.
 
-    Turning it on from off fits the view to what the mode draws and remembers
-    the page's camera, which turning it off restores. A mode that cannot be
-    drawn (no baseline) is not turned on; the toolbar is greyed for it anyway.
+    Turning on a mode that fits the view (side by side) remembers the page's
+    camera, which leaving that mode restores, to off or to another mode; the
+    other modes keep the camera (`compare.Mode.keeps_camera`). A mode that
+    cannot be drawn (no baseline) is not turned on; the toolbar is greyed for
+    it anyway. Off forgets a swap.
     """
     compare = viewer.compare
     if mode == compare.mode:
@@ -356,15 +378,36 @@ def _compare(viewer, mode):
     if mode is not None and (mode not in MODES or compare.why_not(viewer.tabs)[mode] is not None):
         print(f"Warning: the compare mode {mode!r} cannot be drawn now")
         return
-    if mode is None:
-        camera, compare.camera_before = compare.camera_before, None
-        compare.mode = None
-    else:
-        camera = None
-        if compare.mode is None:
+    leaving_fit = compare.mode is not None and not MODES[compare.mode].keeps_camera
+    entering_fit = mode is not None and not MODES[mode].keeps_camera
+    if entering_fit:
+        if not leaving_fit:
             compare.camera_before = page_camera(viewer)
-        compare.mode = mode
+        # The camera the composed scene asks for: a fit.
+        camera = None
+    elif leaving_fit:
+        camera, compare.camera_before = compare.camera_before, None
+    else:
+        camera = KEEP
+    compare.mode = mode
+    if mode is None:
+        compare.swapped = False
     show_active(viewer, camera)
+    send_tabs(viewer)
+
+
+def _swap(viewer):
+    """Swap A and B in the comparison, or swap them back; nothing with compare off.
+
+    The page reads the swap from the `tabs` message; a mode whose scene
+    depends on it (`compare.SWAP_IN_SCENE`) is drawn again, keeping the camera.
+    """
+    compare = viewer.compare
+    if compare.mode is None:
+        return
+    compare.swapped = not compare.swapped
+    if MODES[compare.mode].swap == SWAP_IN_SCENE:
+        show_active(viewer, KEEP)
     send_tabs(viewer)
 
 

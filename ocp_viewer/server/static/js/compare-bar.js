@@ -10,11 +10,31 @@
  * reason the server gives ("no baseline: shift-click a tab").
  *
  * The keys, free in the viewer's keymap: `O` turns side by side on, and off
- * again. Each later mode adds itself to `MODES`.
+ * again, `w` split; each later mode adds itself to `MODES`. `q` (or `⇄`) swaps
+ * A and B in the modes that have sides (`SWAPS`); the server keeps the swap,
+ * and the text says the sides in the order they are drawn, left first.
  */
 
 // [mode, the button's text, its tooltip, its key], in the toolbar's order.
-const MODES = [["side", "side by side", "Side by side: A and the pinned versions in a row", "O"]];
+const MODES = [
+    ["side", "side by side", "Side by side: A and the pinned versions in a row", "O"],
+    ["split", "split", "Split: A and B either side of a divider you drag", "w"]
+];
+
+// The modes in which swap exchanges A and B; it is greyed in the others.
+const SWAPS = new Set(["split"]);
+const SWAP_KEY = "q";
+
+/**
+ * What the renderer splits while split is on screen, for three-cad-viewer's
+ * `Viewer.setSplit`: the composed scene's groups of A and B (their `path`) and
+ * their labels, A on the left unless swapped; null otherwise.
+ */
+export function splitOf(compare) {
+    if (compare?.mode !== "split" || !compare.a || compare.sides.length === 0) return null;
+    const [left, right] = compare.swapped ? [compare.sides[0], compare.a] : [compare.a, compare.sides[0]];
+    return { left: left.path, right: right.path, leftLabel: left.label, rightLabel: right.label };
+}
 
 /**
  * @param element the bar's element, over the bottom of the view
@@ -36,6 +56,10 @@ export function createCompareBar({ element, send }) {
         else if (compare.modes[mode] === null) ask(mode);
     }
 
+    function swap() {
+        if (compare !== null && SWAPS.has(compare.mode)) send({ command: "tab", text: { action: "swap" } });
+    }
+
     function button(className, text, title, onClick) {
         const b = document.createElement("button");
         b.className = className;
@@ -51,6 +75,11 @@ export function createCompareBar({ element, send }) {
     document.addEventListener("keydown", (event) => {
         if (event.ctrlKey || event.metaKey || event.altKey) return;
         if (event.target instanceof HTMLElement && event.target.closest("input, textarea, [contenteditable]")) return;
+        if (event.key === SWAP_KEY) {
+            event.preventDefault();
+            swap();
+            return;
+        }
         const entry = MODES.find(([, , , key]) => key === event.key);
         if (entry === undefined) return;
         event.preventDefault();
@@ -74,7 +103,10 @@ export function createCompareBar({ element, send }) {
 
         const what = document.createElement("span");
         what.className = "ocp-compare-what";
-        const names = [compare.a, ...compare.sides].filter((side) => side !== null).map((side) => side.label);
+        // In the order the mode draws them: swapped, B comes first.
+        const [a, b, ...rest] = [compare.a, ...compare.sides];
+        const order = compare.swapped && SWAPS.has(compare.mode) && b ? [b, a, ...rest] : [a, b, ...rest];
+        const names = order.filter((side) => side !== null && side !== undefined).map((side) => side.label);
         what.textContent = reason === null ? names.join(" · ") : `${names.join(" · ")} · ${reason}`;
         element.append(what);
         for (const [mode, text, tooltip, key] of MODES) {
@@ -84,6 +116,10 @@ export function createCompareBar({ element, send }) {
             b.disabled = why !== null && compare.mode !== mode;
             element.append(b);
         }
+        const swapButton = button("ocp-compare-swap", "\u21c4", `Swap A and B  ${SWAP_KEY}`, swap);
+        swapButton.disabled = !SWAPS.has(compare.mode) || reason !== null;
+        swapButton.classList.toggle("ocp-compare-mode-on", compare.swapped && !swapButton.disabled);
+        element.append(swapButton);
         element.append(button("ocp-compare-off", "×", "Compare off", () => ask(null)));
     }
 

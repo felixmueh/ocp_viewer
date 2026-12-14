@@ -26,12 +26,21 @@ The modes: `side` (side by side) puts A where it is and the sides in a row
 along +X, each labelled. It is composed here, in the server, from the
 versions' model messages, so it needs nothing from the renderer: the sides'
 shape trees become groups of one model, moved along X, and the labels are the
-fork's `labels=` annotations. The later modes (split, overlay, diff) are the
-renderer's or need the B-rep; they extend `MODES` and `_compose`.
+fork's `labels=` annotations. `split` puts A and B, the first side, as two
+groups of one model at the same place; the page tells the renderer which group
+to draw on which side of its divider (three-cad-viewer's `Viewer.setSplit`).
+The later modes (overlay, diff) extend `MODES` and `_compose`.
 
-The camera: entering compare fits the view to what it draws; leaving restores
-the page's camera from before. Everything in between keeps the camera, so a
-camera kept within compare still frames A, which stays where it is.
+Swap exchanges A and B in the mode on screen (`Comparison.swapped`): which
+side of the split each is on, and for the later modes which is solid or which
+way the diff reads. A mode says what swap does in it (`Mode.swap`): the page
+swaps split's sides by itself, from the `tabs` message, without a new scene.
+
+The camera: entering side by side fits the view to the row, and leaving it
+restores the page's camera from before. The other modes keep the camera
+(`Mode.keeps_camera`), as stepping versions does, and so does everything that
+happens within compare, so a camera kept within compare still frames A, which
+stays where it is.
 
 Lazy and cached: a mode's scene is composed only when it is drawn, then kept
 for that set of versions, so stepping back and forth between two versions does
@@ -60,9 +69,30 @@ import orjson
 from .scene import Scene
 from .tabs import Tab
 
+# What swap does in a mode (`Mode.swap`): the page draws the swapped sides by
+# itself, from the `tabs` message; or the mode's scene is composed again.
+SWAP_IN_PAGE = "page"
+SWAP_IN_SCENE = "scene"
+
+
+@dataclass(frozen=True)
+class Mode:
+    """How a compare mode behaves, besides what it draws."""
+
+    # Whether turning it on keeps the page's camera; otherwise it fits the
+    # view to what it draws, and leaving it restores the camera from before.
+    keeps_camera: bool
+    # What swap does in it: SWAP_IN_PAGE, SWAP_IN_SCENE, or None for nothing.
+    swap: str | None = None
+
+
 SIDE = "side"
+SPLIT = "split"
 # The modes in the order the toolbar shows them; each later mode adds itself.
-MODES = (SIDE,)
+MODES = {
+    SIDE: Mode(keeps_camera=False),
+    SPLIT: Mode(keeps_camera=True, swap=SWAP_IN_PAGE),
+}
 
 NO_BASELINE = "no baseline: shift-click a tab"
 NOTHING_ON_SCREEN = "nothing on screen"
@@ -97,6 +127,9 @@ class Comparison:
 
     def __init__(self):
         self.mode = None
+        # Whether A and B are swapped in the mode on screen; compare off
+        # forgets it.
+        self.swapped = False
         # The page's camera when compare went on, which leaving it restores.
         self.camera_before = None
         # (mode, the scenes of A and the sides) -> the composed Scene. The key
@@ -148,15 +181,18 @@ class Comparison:
         a, sides = self.sides(tabs)
         return {
             "mode": self.mode,
-            "a": None if a is None else {"id": a.tab.name, "index": a.index, "label": self.label(a, a)},
-            "sides": [
-                {"id": side.tab.name, "index": side.index, "letter": side.letter, "label": self.label(side, a)}
-                for side in sides
-            ],
+            "a": None if a is None else self._side_entry(a, a),
+            "sides": [{**self._side_entry(side, a), "letter": side.letter} for side in sides],
+            "swapped": self.swapped,
             "modes": self.why_not(tabs),
             # The modes being computed in the background; none yet (diff will).
             "busy": [],
         }
+
+    def _side_entry(self, side, a):
+        """A side in the `compare` entry; `path` is the id of its group in the composed scene, if the mode draws it."""
+        label = self.label(side, a)
+        return {"id": side.tab.name, "index": side.index, "label": label, "path": group_path(label)}
 
     # -- what the page draws ----------------------------------------------------
 
@@ -171,8 +207,10 @@ class Comparison:
         """
         a, sides = self.sides(tabs)
         everyone = [a, *sides] if a is not None else []
+        swapped = self.mode is not None and MODES[self.mode].swap == SWAP_IN_SCENE and self.swapped
         return (
             self.mode,
+            swapped,
             *(side.version.scene for side in everyone),
             *(self.label(side, a) for side in everyone),
         )
@@ -186,26 +224,81 @@ class Comparison:
             # Nothing to compare A with: A alone, as without compare. The
             # toolbar says why.
             return a.version.scene
+        return self._composed(tabs, a, sides)[0]
+
+    def backend(self, tabs):
+        """The measure tools' model for the composed scene on screen, or None when none is composed.
+
+        The page's selections carry the composed scene's ids, so the backend
+        models of its versions are put together the same way: each under its
+        group's path, each leaf moved along X as its group is. A version whose
+        backend model has not arrived (it follows its model message) is left
+        out, and its side cannot be measured until it comes. Put together on
+        each call rather than cached, for that reason; loading it into the
+        backend, which rebuilds every B-rep, costs more anyway.
+        """
+        a, sides = self.sides(tabs)
+        if a is None or not sides:
+            return None
+        parts = []
+        for version, path, offset in self._composed(tabs, a, sides)[1]:
+            if version.backend is None:
+                continue
+            model = orjson.loads(version.backend)["model"]
+            _rebase(model, path, 0)
+            if offset:
+                _move_leaves(model, offset)
+            parts.append(model)
+        return {"id": "/compare", "parts": parts} if parts else None
+
+    def draws_backend(self, tabs, payload):
+        """Whether the backend message `payload` belongs to a version in the composed scene on screen.
+
+        By identity: `Tabs.take_backend` keeps the payload in its version.
+        """
+        a, sides = self.sides(tabs)
+        if self.mode is None or a is None or not sides:
+            return False
+        return any(version.backend is payload for version, _path, _offset in self._composed(tabs, a, sides)[1])
+
+    def _composed(self, tabs, a, sides):
+        """(the composed Scene, its groups as (Version, path, x offset)), from the cache or composed now."""
         key = self.key(tabs)
-        scene = self._cache.get(key)
-        if scene is None:
-            scene = self._compose(a, sides)
+        composed = self._cache.get(key)
+        if composed is None:
+            composed = self._compose(a, sides)
             if len(self._cache) >= MAX_CACHED:
                 del self._cache[next(iter(self._cache))]
-            self._cache[key] = scene
-        return scene
+            self._cache[key] = composed
+        return composed
 
     def _compose(self, a, sides):
-        """The scene of the mode on screen, as a model message in a Scene of its own."""
-        everyone = [a, *sides]
+        """The scene of the mode on screen, as a model message in a Scene of its own, and its groups."""
+        # Split shows A and the first side only; side by side all of them.
+        everyone = [a, sides[0]] if self.mode == SPLIT else [a, *sides]
         messages = [side.version.scene.model() for side in everyone]
         if any(message is None for message in messages):
             # A side was cleared: nothing to lay out but A.
-            return a.version.scene
-        row = side_by_side(messages, [self.label(side, a) for side in everyone])
+            return a.version.scene, []
+        labels = [self.label(side, a) for side in everyone]
+        composed = split(messages, labels) if self.mode == SPLIT else side_by_side(messages, labels)
         scene = Scene()
-        scene.take_data(orjson.dumps(row).decode("utf-8"), row)
-        return scene
+        scene.take_data(orjson.dumps(composed).decode("utf-8"), composed)
+        groups = [
+            (side.version, group["id"], group["loc"][0][0])
+            for side, group in zip(everyone, composed["data"]["shapes"]["parts"])
+        ]
+        return scene, groups
+
+
+def group_path(label):
+    """The id of a side's group in a composed scene: under `/compare`, named by its label.
+
+    The renderer's tree joins the names of a part's groups with "/" into its
+    path, so a name must not hold one: `2/3` becomes `2∕3`, with the division
+    slash, which reads the same.
+    """
+    return "/compare/" + label.replace("/", "\u2215")
 
 
 # ==============================================================================
@@ -228,24 +321,10 @@ def side_by_side(messages, labels):
     for before, box, offset in zip(boxes, boxes[1:], offsets):
         offsets.append(before["xmax"] + offset + gap - box["xmin"])
 
-    instances = []
-    groups = []
+    merged = _merge(messages, labels, offsets)
     annotations = {"labels": []}
     for position, (message, box, offset, label) in enumerate(zip(messages, boxes, offsets, labels)):
-        data = message["data"]
-        group = copy.deepcopy(data["shapes"])
-        # The renderer's tree joins the names of a part's groups with "/" into
-        # its path, so a name must not hold one: `2/3` becomes `2∕3`, with
-        # the division slash, which reads the same.
-        name = label.replace("/", "\u2215")
-        _rebase(group, "/compare/" + name, len(instances))
-        for key in ("version", "scene", "project", "new_version", "annotations", "bb"):
-            group.pop(key, None)
-        group["name"] = name
-        group["loc"] = [[offset, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]]
-        groups.append(group)
-        instances.extend(data.get("instances") or [])
-        _move_annotations(data["shapes"].get("annotations"), offset, annotations, first=position == 0)
+        _move_annotations(message["data"]["shapes"].get("annotations"), offset, annotations, first=position == 0)
         annotations["labels"].append(
             {
                 "at": [offset + (box["xmin"] + box["xmax"]) / 2, (box["ymin"] + box["ymax"]) / 2, box["zmax"]],
@@ -255,6 +334,64 @@ def side_by_side(messages, labels):
                 "leader": LABEL_LEADER,
             }
         )
+    merged["data"]["shapes"]["annotations"] = annotations
+    merged["config"]["resetCamera"] = "reset"
+    return merged
+
+
+# ==============================================================================
+# Split: A and B as groups of one model at the same place
+# ==============================================================================
+
+
+def split(messages, labels):
+    """One model message with A's and B's models at the same place, as the groups the page splits.
+
+    Nothing is moved: the page draws A's group on one side of its divider and
+    B's on the other, through one camera, so a part that moved shows as a jump
+    at the divider. The labels are the divider's, not the model's.
+    The annotations are A's only, which are A's to keep where they are; B's
+    would land over A's side.
+    """
+    merged = _merge(messages, labels, [0.0] * len(messages))
+    a_annotations = messages[0]["data"]["shapes"].get("annotations")
+    if a_annotations:
+        merged["data"]["shapes"]["annotations"] = a_annotations
+    # The camera stays where the page has it (sockets._compare sends the
+    # scene with KEEP); a page that opens later gets a reset, as for any kept show.
+    merged["config"]["resetCamera"] = "keep"
+    return merged
+
+
+# ==============================================================================
+# Composing: several models' shape trees as groups of one model
+# ==============================================================================
+
+
+def _merge(messages, labels, offsets):
+    """One model message whose groups are the models of `messages`, each moved along X by its offset.
+
+    Each group is named by its side's label and its ids rebased under
+    `group_path(label)`, so two versions with the same part names stay apart
+    in the renderer's tree; the instances of all sides are one list, so each
+    group's references move past the instances before it. The bounding box
+    covers every group where it is. The rest of the message, config included,
+    is the first model's, without annotations.
+    """
+    boxes = [_box(message) for message in messages]
+    instances = []
+    groups = []
+    for message, offset, label in zip(messages, offsets, labels):
+        data = message["data"]
+        group = copy.deepcopy(data["shapes"])
+        path = group_path(label)
+        _rebase(group, path, len(instances))
+        for key in ("version", "scene", "project", "new_version", "annotations", "bb"):
+            group.pop(key, None)
+        group["name"] = path.rsplit("/", 1)[1]
+        group["loc"] = [[offset, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]]
+        groups.append(group)
+        instances.extend(data.get("instances") or [])
 
     first = messages[0]
     shapes = {
@@ -265,17 +402,18 @@ def side_by_side(messages, labels):
         "id": "/compare",
         "normal_len": first["data"]["shapes"].get("normal_len", 0),
         "bb": {
-            "xmin": boxes[0]["xmin"],
-            "xmax": boxes[-1]["xmax"] + offsets[-1],
+            **{
+                f"x{end}": pick(box[f"x{end}"] + offset for box, offset in zip(boxes, offsets))
+                for end, pick in (("min", min), ("max", max))
+            },
             **{
                 f"{axis}{end}": pick(box[f"{axis}{end}"] for box in boxes)
                 for axis in "yz"
                 for end, pick in (("min", min), ("max", max))
             },
         },
-        "annotations": annotations,
     }
-    config = {**first.get("config", {}), "resetCamera": "reset"}
+    config = dict(first.get("config", {}))
     return {**first, "data": {**first["data"], "instances": instances, "shapes": shapes}, "config": config}
 
 
@@ -305,6 +443,16 @@ def _rebase(node, new_id, ref_offset):
         if isinstance(shape, dict) and isinstance(shape.get("ref"), int):
             part["shape"] = {**shape, "ref": shape["ref"] + ref_offset}
     node["id"] = new_id
+
+
+def _move_leaves(model, offset):
+    """Move every leaf of a backend model along X; its `loc` is already where the leaf is in the world."""
+    for part in model.get("parts") or []:
+        if "parts" in part:
+            _move_leaves(part, offset)
+            continue
+        position, rotation = part.get("loc") or ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0])
+        part["loc"] = [[position[0] + offset, *position[1:]], rotation]
 
 
 def _move_annotations(source, offset, into, first):

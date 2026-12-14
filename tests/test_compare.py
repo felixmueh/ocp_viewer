@@ -115,9 +115,11 @@ def test_side_by_side_puts_the_previous_version_next_to_the_one_on_screen(standa
 
         compare = strip(page)["compare"]
         assert compare["mode"] == "side"
-        assert compare["a"] == {"id": LAMP_MAIN, "index": 1, "label": "A main 2/2"}
-        assert compare["sides"] == [{"id": LAMP_MAIN, "index": 0, "letter": "B", "label": "B main 1/2"}]
-        assert compare["modes"] == {"side": None}
+        assert compare["a"] == {"id": LAMP_MAIN, "index": 1, "label": "A main 2/2", "path": "/compare/A main 2\u22152"}
+        assert compare["sides"] == [
+            {"id": LAMP_MAIN, "index": 0, "letter": "B", "label": "B main 1/2", "path": "/compare/B main 1\u22152"}
+        ]
+        assert compare["modes"] == {"side": None, "split": None}
 
 
 CAMERA = {"position": [10, 0, 0], "quaternion": [0, 0, 0, 1], "target": [0, 0, 0], "zoom": 1.5}
@@ -152,7 +154,7 @@ def test_a_tab_with_one_version_has_no_baseline_and_compare_stays_off(standalone
         r.python("D", model("only"))
         next_scene(page)
         compare = strip(page)["compare"]
-        assert compare["modes"] == {"side": "no baseline: shift-click a tab"}
+        assert compare["modes"] == {"side": "no baseline: shift-click a tab", "split": "no baseline: shift-click a tab"}
         assert compare["sides"] == []
 
         tab_action(page, "compare", mode="side")
@@ -292,7 +294,7 @@ def test_the_comparison_follows_a_tab_switch_and_a_version_step_keeping_the_came
         assert alone["config"]["resetCamera"] == "keep"
         compare = strip(page)["compare"]
         assert compare["mode"] == "side", "compare stays on, to come back with a baseline"
-        assert compare["modes"] == {"side": "no baseline: shift-click a tab"}
+        assert compare["modes"] == {"side": "no baseline: shift-click a tab", "split": "no baseline: shift-click a tab"}
 
         tab_action(page, "version", id=LAMP_OPTION, index=1)
         assert sides(next_scene(page)) == {"A option 2/2": (0.0, ["o2"]), "B option 1/2": (12.5, ["o1"])}
@@ -367,3 +369,120 @@ def test_a_new_version_in_a_pinned_tab_renames_its_side(standalone):
             "A main 2/2": (0.0, ["v2"]),
             "B trolley: main 1/2": (12.5, ["trolley"]),
         }, "the pin stays on its version, which is now the first of two"
+
+
+# ==============================================================================
+# Split: A and B at the same place, either side of the page's divider
+# ==============================================================================
+
+
+def test_split_draws_a_and_b_at_the_same_place_and_keeps_the_camera(standalone):
+    r = standalone()
+    with r.browser() as page:
+        two_versions(r, page)
+        tab_action(page, "compare", mode="split")
+
+        both = next_scene(page)
+        assert sides(both) == {"A main 2/2": (0.0, ["v2"]), "B main 1/2": (0.0, ["v1"])}, (
+            "both where they are, for the page to draw each on its side of the divider"
+        )
+        assert both["data"]["shapes"]["parts"][1]["parts"][0]["shape"] == {"ref": 1}
+        assert both["data"]["shapes"].get("annotations", {}).get("labels", []) == [], (
+            "the divider says which side is which"
+        )
+        assert both["config"]["resetCamera"] == "keep"
+
+        compare = strip(page)["compare"]
+        assert compare["mode"] == "split"
+        assert compare["a"]["path"] == "/compare/A main 2∕2"
+        assert compare["sides"][0]["path"] == "/compare/B main 1∕2"
+        assert compare["swapped"] is False
+
+
+def test_leaving_split_keeps_the_camera_and_leaving_side_by_side_for_split_restores_it(standalone):
+    r = standalone()
+    with r.browser() as page:
+        two_versions(r, page)
+        report_camera(r, page, CAMERA)
+        tab_action(page, "compare", mode="side")
+        next_scene(page)
+        report_camera(r, page, ROW_CAMERA)
+
+        tab_action(page, "compare", mode="split")
+        both = next_scene(page)
+        assert {key: both["config"][key] for key in CAMERA} == CAMERA, "back to framing A, as before the row"
+        assert both["config"]["resetCamera"] == "reset"
+
+        tab_action(page, "compare", mode=None)
+        back = next_scene(page)
+        assert back["data"]["shapes"]["parts"][0]["name"] == "v2"
+        assert back["config"]["resetCamera"] == "keep"
+        assert "position" not in back["config"]
+
+
+def test_swap_exchanges_the_sides_of_the_split_without_drawing_again(standalone):
+    r = standalone()
+    with r.browser() as page:
+        two_versions(r, page)
+        tab_action(page, "swap")
+        assert strip(page)["compare"]["swapped"] is False, "nothing to swap with compare off"
+
+        tab_action(page, "compare", mode="split")
+        next_scene(page)
+        strip(page)
+        tab_action(page, "swap")
+        assert strip(page)["compare"]["swapped"] is True, "the page draws B on the left now"
+
+        tab_action(page, "compare", mode="side")
+        next_scene(page)
+        assert strip(page)["compare"]["swapped"] is True, "swap stays across modes"
+        tab_action(page, "compare", mode=None)
+        next_scene(page)
+        assert strip(page)["compare"]["swapped"] is False, "off forgets it"
+
+
+def backend_model(name):
+    """A backend message as `show()` sends it after `model(name)`: the part's B-rep under the model's ids."""
+    return {"model": {"id": "/Group", "parts": [{"id": f"/Group/{name}", "shape": {"obj": f"brep of {name}"}, "loc": None}]}}
+
+
+def test_the_measure_tools_measure_both_sides_of_the_split_and_the_side_by_side_row(standalone, monkeypatch):
+    r = standalone()
+    loads = []
+    monkeypatch.setattr(r.viewer.backend, "handle_event", lambda message, _kind: loads.append(message))
+    with r.browser() as page:
+        r.python("D", model("v1"))
+        r.python("B", backend_model("v1"), reply=True)
+        r.python("D", model("v2", new_version=True))
+        r.python("B", backend_model("v2"), reply=True)
+        next_scene(page), next_scene(page)
+
+        tab_action(page, "compare", mode="split")
+        next_scene(page)
+        r.wait(lambda v: loads and loads[-1]["id"] == "/compare")
+        assert loads[-1] == {
+            "id": "/compare",
+            "parts": [
+                {
+                    "id": "/compare/A main 2∕2",
+                    "parts": [{"id": "/compare/A main 2∕2/v2", "shape": {"obj": "brep of v2"}, "loc": None}],
+                },
+                {
+                    "id": "/compare/B main 1∕2",
+                    "parts": [{"id": "/compare/B main 1∕2/v1", "shape": {"obj": "brep of v1"}, "loc": None}],
+                },
+            ],
+        }, "the composed scene's ids, which the page's selections carry"
+
+        tab_action(page, "compare", mode="side")
+        next_scene(page)
+        r.wait(lambda v: loads[-1]["parts"][1]["parts"][0]["loc"] is not None)
+        assert loads[-1]["parts"][1]["parts"][0]["loc"] == [[12.5, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]], (
+            "B's B-rep moved along the row with its group"
+        )
+
+        # A show into A while compare is on: its backend message goes into the composed one.
+        r.python("D", model("v2 thicker"))
+        next_scene(page)
+        r.python("B", backend_model("v2 thicker"), reply=True)
+        assert loads[-1]["parts"][0]["parts"][0]["shape"] == {"obj": "brep of v2 thicker"}
