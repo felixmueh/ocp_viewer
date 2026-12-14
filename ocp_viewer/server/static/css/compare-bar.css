@@ -53,6 +53,8 @@
     color: inherit;
     font: inherit;
     cursor: pointer;
+    /* One line each, also when the legend makes the bar wide. */
+    white-space: nowrap;
 }
 
 #ocp_compare button:hover:not(:disabled) {
@@ -78,6 +80,38 @@
     border: none;
     background: none;
     padding: 2px 6px;
+}
+
+/* What the colours of the mode on screen mean (js/compare-bar.js `legend`). */
+.ocp-compare-legend {
+    display: flex;
+    gap: 8px;
+    margin-right: 6px;
+    white-space: nowrap;
+}
+
+.ocp-compare-legend-entry {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.ocp-compare-swatch {
+    display: inline-block;
+    width: 12px;
+}
+
+/* A filled square for solids, as the diff paints them. */
+.ocp-compare-swatch-fill {
+    height: 10px;
+    border-radius: 2px;
+    background: var(--ocp-compare-swatch);
+}
+
+/* A short line for edges, as the overlay draws them. */
+.ocp-compare-swatch-line {
+    height: 0;
+    border-top: 2px solid var(--ocp-compare-swatch);
 }
 
 /* A mode being computed in the server (the diff): a small spinner after its text. */

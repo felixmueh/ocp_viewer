@@ -108,6 +108,16 @@ class DiffResult:
         return data, measured
 
 
+def legend(a_letter, b_letter, swapped):
+    """The toolbar's legend for the diff as `DiffResult.drawn` colours it: [{"color", "style", "text"}]."""
+    read_to, read_from = (b_letter, a_letter) if swapped else (a_letter, b_letter)
+    return [
+        {"color": ADDED_COLOR, "style": "fill", "text": f"only in {read_to}"},
+        {"color": REMOVED_COLOR, "style": "fill", "text": f"only in {read_from}"},
+        {"color": COMMON_COLOR, "style": "fill", "text": "in both"},
+    ]
+
+
 class Worker:
     """The worker process that runs `boolean_diff`, started on the first diff."""
 

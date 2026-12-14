@@ -138,6 +138,11 @@ def test_diff_paints_what_only_a_has_green_what_only_b_has_red_and_both_grey(sta
         assert compare["mode"] == "diff"
         assert compare["busy"] == []
         assert compare["modes"]["diff"] is None
+        assert compare["legend"] == [
+            {"color": "#26b340", "style": "fill", "text": "only in A"},
+            {"color": "#d9261f", "style": "fill", "text": "only in B"},
+            {"color": "#9e9e9e", "style": "fill", "text": "in both"},
+        ]
 
 
 def held_back(monkeypatch, r, shape, **kwargs):
@@ -320,6 +325,11 @@ def test_swap_reads_the_diff_the_other_way_without_computing_it_again(standalone
         compare = strip(page)["compare"]
         assert compare["swapped"] is True
         assert compare["busy"] == [], "the swap only recoloured the cuts"
+        assert [(entry["color"], entry["text"]) for entry in compare["legend"]] == [
+            ("#26b340", "only in B"),
+            ("#d9261f", "only in A"),
+            ("#9e9e9e", "in both"),
+        ]
 
         tab_action(page, "swap")
         drawn = parts(next_scene(page, timeout=1))

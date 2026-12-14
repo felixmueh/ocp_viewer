@@ -394,6 +394,7 @@ def test_split_draws_a_and_b_at_the_same_place_and_keeps_the_camera(standalone):
 
         compare = strip(page)["compare"]
         assert compare["mode"] == "split"
+        assert compare["legend"] == [], "the divider's labels say which side is which"
         assert compare["a"]["path"] == "/compare/A main 2∕2"
         assert compare["sides"][0]["path"] == "/compare/B main 1∕2"
         assert compare["swapped"] is False
@@ -536,6 +537,9 @@ def test_overlay_draws_b_as_edges_in_one_colour_over_solid_a_and_keeps_the_camer
         compare = strip(page)["compare"]
         assert compare["mode"] == "overlay"
         assert compare["modes"]["overlay"] is None
+        assert compare["legend"] == [{"color": "#0073ff", "style": "line", "text": "edges of B"}], (
+            "the toolbar says what the blue lines are"
+        )
 
 
 def test_swap_in_the_overlay_draws_b_solid_and_a_as_edges_keeping_the_camera(standalone):
@@ -558,7 +562,9 @@ def test_swap_in_the_overlay_draws_b_solid_and_a_as_edges_keeping_the_camera(sta
         assert swapped["config"]["states"]["/compare/B main 1∕2/v1"] == [1, 1]
         assert swapped["config"]["resetCamera"] == "keep"
         assert "position" not in swapped["config"], "the camera stays where Felix has it"
-        assert strip(page)["compare"]["swapped"] is True
+        compare = strip(page)["compare"]
+        assert compare["swapped"] is True
+        assert compare["legend"] == [{"color": "#0073ff", "style": "line", "text": "edges of A"}]
 
         tab_action(page, "swap")
         assert leaves(next_scene(page))["B main 1/2"] == [("v1", [0, 1], "#0073ff")], "and back"

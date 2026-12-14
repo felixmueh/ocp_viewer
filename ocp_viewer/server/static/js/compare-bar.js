@@ -18,6 +18,11 @@
  *
  * A mode the server computes in the background (the diff) is in
  * `compare.busy` meanwhile, and its button spins; the others stay usable.
+ *
+ * A mode that draws in colours of its own (the overlay's blue edges, the diff's
+ * green, red and grey) has a legend after the text, from `compare.legend`,
+ * which the server writes as it colours them, swap included. In the bar, which
+ * is centred along the bottom, it stays clear of the tree panel on the left.
  */
 
 // [mode, the button's text, its tooltip, its key], in the toolbar's order. The
@@ -83,6 +88,22 @@ export function createCompareBar({ element, send }) {
         return element;
     }
 
+    /** The legend: a swatch in each colour, filled or a line as the mode draws it, and what it means. */
+    function legend(entries) {
+        const list = document.createElement("span");
+        list.className = "ocp-compare-legend";
+        for (const { color, style, text } of entries) {
+            const entry = document.createElement("span");
+            entry.className = "ocp-compare-legend-entry";
+            const swatch = document.createElement("span");
+            swatch.className = `ocp-compare-swatch ocp-compare-swatch-${style}`;
+            swatch.style.setProperty("--ocp-compare-swatch", color);
+            entry.append(swatch, text);
+            list.append(entry);
+        }
+        return list;
+    }
+
     document.addEventListener("keydown", (event) => {
         if (event.ctrlKey || event.metaKey || event.altKey) return;
         if (event.target instanceof HTMLElement && event.target.closest("input, textarea, [contenteditable]")) return;
@@ -120,6 +141,7 @@ export function createCompareBar({ element, send }) {
         const names = order.filter((side) => side !== null && side !== undefined).map((side) => side.label);
         what.textContent = reason === null ? names.join(" · ") : `${names.join(" · ")} · ${reason}`;
         element.append(what);
+        if (compare.legend.length > 0) element.append(legend(compare.legend));
         for (const [mode, text, tooltip, key] of MODES) {
             const why = compare.modes[mode];
             const modeButton = button("ocp-compare-mode", text, `${why ?? tooltip}  ${key}`, () => toggle(mode));

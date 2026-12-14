@@ -77,6 +77,7 @@ from enum import Enum
 import orjson
 
 from .diff import DiffResult, Worker
+from .diff import legend as diff_legend
 from .scene import CAMERA_KEYS, KEEP, Scene
 from .tabs import Tab
 
@@ -109,6 +110,10 @@ class Mode:
     compose: Callable[[list, list, bool], dict] | None = None
     # Whether it draws every side (side by side), or A and B, the first.
     every_side: bool = False
+    # What its colours mean, for the toolbar, from A's and B's letters and
+    # whether they are swapped: [{"color", "style": "fill" | "line",
+    # "text"}]. None for a mode whose colours are the versions' own.
+    legend: Callable[[str, str, bool], list] | None = None
 
     @property
     def from_breps(self):
@@ -137,8 +142,11 @@ MODES = {
         keeps_camera=True,
         swap=Swap.IN_SCENE,
         compose=lambda messages, labels, swapped: overlay(messages, labels, solid=1 if swapped else 0),
+        legend=lambda a, b, swapped: [
+            {"color": OVERLAY_EDGE_COLOR, "style": "line", "text": f"edges of {a if swapped else b}"}
+        ],
     ),
-    DIFF: Mode(keeps_camera=True, swap=Swap.IN_SCENE),
+    DIFF: Mode(keeps_camera=True, swap=Swap.IN_SCENE, legend=diff_legend),
 }
 
 NO_BASELINE = "no baseline: shift-click a tab"
@@ -290,7 +298,18 @@ class Comparison:
             # The modes being computed in the background for what is compared
             # now, whichever mode is on screen: the diff's button spins.
             "busy": [name for name, mode in MODES.items() if mode.from_breps] if computing else [],
+            "legend": self._legend(tabs, lineup),
         }
+
+    def _legend(self, tabs, lineup):
+        """What the colours on screen mean, while the mode on screen draws its own (`Mode.legend`)."""
+        if self.mode is None or lineup is None or lineup.b is None or self.why_not(tabs)[self.mode] is not None:
+            return []
+        mode = MODES[self.mode]
+        if mode.legend is None or (mode.from_breps and self._diffs.get(self._diff_key(lineup)) is None):
+            # No colours of its own; or A is on screen while its diff is computed.
+            return []
+        return mode.legend(lineup.a.letter, lineup.b.letter, self.swapped)
 
     def stop(self):
         """End the diff's worker process, for a server that stops."""
