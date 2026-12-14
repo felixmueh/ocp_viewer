@@ -37,6 +37,17 @@ to when its project is clicked, and the page's camera when it left, which a
 switch back to it restores. A switch within a project keeps the camera, so two
 versions can be flipped between.
 
+A tab holds versions of its model, and the page steps through them, keeping
+the camera. Decided 2026-12-13: a version is kept only when the show asks for
+it (`show(..., new_version=True)`, or the new version's name), so an agent
+re-showing while it works does not pile them up; a plain show replaces the
+newest version, and a file tab's reload is a plain show. Versions live in
+memory only, as shown tabs do. A show while Felix looks at an older version of
+that tab puts the model on top and marks the tab changed, leaving him where he
+is. A version is addressed by its tab and its index in the tab's list, oldest
+first (`Tabs.version`): the compare feature's default baseline is "the tab's
+previous version".
+
 `show()` opens a connection per message, so a tab cannot be a property of the
 connection: the model message names it (`data.shapes.scene`, and
 `data.shapes.project`), and the backend model that `show()` sends right after
@@ -60,6 +71,7 @@ call, together with the relay that goes with it.
 # limitations under the License.
 #
 
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -82,6 +94,9 @@ BY_PYTHON = "python"
 # The page's name for the project None.
 OTHER = "other"
 
+# The versions a tab keeps; the oldest goes first.
+MAX_VERSIONS = 10
+
 # Between a tab's project and its name in its id. A character no project or
 # scene name has, so ids of different tabs never meet.
 _ID_SEPARATOR = "\x1f"
@@ -96,11 +111,16 @@ def tab_id(project, name):
     return name if project is None else f"{project}{_ID_SEPARATOR}{name}"
 
 
-def _shapes_name(message, key):
-    """A non-empty string the model message carries at `data.shapes[key]`, or None."""
+def _shapes_value(message, key):
+    """What the model message carries at `data.shapes[key]`, or None."""
     data = message.get("data") if isinstance(message, dict) else None
     shapes = data.get("shapes") if isinstance(data, dict) else None
-    name = shapes.get(key) if isinstance(shapes, dict) else None
+    return shapes.get(key) if isinstance(shapes, dict) else None
+
+
+def _shapes_name(message, key):
+    """A non-empty string the model message carries at `data.shapes[key]`, or None."""
+    name = _shapes_value(message, key)
     return name if isinstance(name, str) and name != "" else None
 
 
@@ -114,6 +134,31 @@ def project_name(message):
     return _shapes_name(message, "project")
 
 
+def new_version(message):
+    """Whether a model message asks its tab to keep a new version: (asked, the version's name or None)."""
+    name = _shapes_name(message, "new_version")
+    return name is not None or _shapes_value(message, "new_version") is True, name
+
+
+@dataclass
+class Version:
+    """One version of a tab's model: what draws it, and what the measure tools work on."""
+
+    scene: Scene = field(default_factory=Scene)
+    # The backend message (`B`) for the scene's model, as Python sent it.
+    backend: str | None = None
+    # When its model last arrived (seconds since the epoch); the page names an
+    # unnamed version by it.
+    time: float = 0.0
+    # What `show(new_version="...")` called it, else None.
+    name: str | None = None
+
+    def describe(self):
+        if self.name is not None:
+            return self.name
+        return time.strftime("%H:%M:%S", time.localtime(self.time))
+
+
 @dataclass
 class Tab:
     # The id, `tab_id(project, name)`; the page selects and closes by it.
@@ -123,9 +168,10 @@ class Tab:
     project: str | None = None
     # The name the show gave, without the project: what the strip shows.
     shown_as: str | None = None
-    scene: Scene = field(default_factory=Scene)
-    # The backend message (`B`) for the scene's model, as Python sent it.
-    backend: str | None = None
+    # Oldest first, and the index of the one on screen (or shown when the tab
+    # is). A show puts its model in the newest.
+    versions: list[Version] = field(default_factory=lambda: [Version()])
+    version_index: int = 0
     # A file tab that is being opened, `BY_PAGE` or `BY_PYTHON`: its first
     # model may put it on screen.
     opening: str | None = None
@@ -136,6 +182,18 @@ class Tab:
     # When its scene last arrived, in models since the viewer started.
     updated: int = 0
 
+    @property
+    def scene(self):
+        """The scene of the version on screen."""
+        return self.versions[self.version_index].scene
+
+    @property
+    def backend(self):
+        return self.versions[self.version_index].backend
+
+    def newest(self):
+        return self.version_index == len(self.versions) - 1
+
     def label(self):
         if self.path is not None:
             return self.path.name
@@ -144,10 +202,33 @@ class Tab:
     def title(self, viewer_title):
         """The page title while this tab is on screen, which Copy for agent puts in front of its line."""
         if self.path is not None:
-            return _home_relative(self.path)
-        if self.project is None:
-            return viewer_title if self.name == DEFAULT else self.name
-        return f"{self.project}: {self.label()}"
+            title = _home_relative(self.path)
+        elif self.project is None:
+            title = viewer_title if self.name == DEFAULT else self.name
+        else:
+            title = f"{self.project}: {self.label()}"
+        if len(self.versions) > 1:
+            on_screen = self.versions[self.version_index]
+            title += f" ({self.version_index + 1}/{len(self.versions)} {on_screen.describe()})"
+        return title
+
+    def keep_new_version(self, scene, name, now):
+        """Put `scene` on top as the newest version; drop the oldest beyond `MAX_VERSIONS`.
+
+        A tab on its newest version moves on to the new one. One on an older
+        version stays there, and that version is never dropped, even when it
+        is the oldest: the page still shows it, so the one after it goes
+        instead.
+        """
+        follow = self.newest()
+        self.versions.append(Version(scene=scene, time=now, name=name))
+        if follow:
+            self.version_index = len(self.versions) - 1
+        while len(self.versions) > MAX_VERSIONS:
+            dropped = 0 if self.version_index != 0 else 1
+            del self.versions[dropped]
+            if dropped < self.version_index:
+                self.version_index -= 1
 
 
 def _home_relative(path):
@@ -186,6 +267,13 @@ class Tabs:
 
     def active_tab(self):
         return self._tabs.get(self.active) if self.active is not None else None
+
+    def version(self, name, index):
+        """The version `index` (oldest first) of the tab `name`, or None."""
+        tab = self._tabs.get(name)
+        if tab is None or not 0 <= index < len(tab.versions):
+            return None
+        return tab.versions[index]
 
     def add(self, name, kind=SHOWN, path=None, project=None, shown_as=None):
         """The tab with the id `name`, created at the end if it is new."""
@@ -248,9 +336,11 @@ class Tabs:
     def take_data(self, payload, message):
         """Put a `D` message in its tab: (send it to the page, kept, tabs changed).
 
-        A model goes to the tab it names; a clear or an animation to the tab on
-        screen. A `data` message without parts, which the page ignores, is
-        passed on to the page when its tab is on screen and kept nowhere.
+        A model goes to the tab it names, into a new version when it asks for
+        one and the tab has a model, else in place of the newest version; a
+        clear or an animation to the version on screen. A `data` message
+        without parts, which the page ignores, is passed on to the page when
+        its tab is on screen and kept nowhere.
         """
         kind = message.get("type") if isinstance(message, dict) else None
         if kind != "data":
@@ -264,21 +354,37 @@ class Tabs:
         shown_as = scene_name(message) or DEFAULT
         project = project_name(message)
         name = tab_id(project, shown_as)
+        # A model without parts makes no tab and no version (`Scene.take_data`).
+        scene = Scene()
+        if not scene.take_data(payload, message):
+            return self.active in (None, name), False, False
+        asked, version_name = new_version(message)
+        now = time.time()
+
         tab = self._tabs.get(name)
         if tab is None:
-            # Not a tab yet, and only a model with parts makes one.
-            probe = Scene()
-            if not probe.take_data(payload, message):
-                return self.active in (None, name), False, False
             tab = self.add(name, project=project, shown_as=shown_as)
-            tab.scene = probe
+            tab.versions = [Version(scene=scene, time=now, name=version_name)]
             had_scene = False
+            looking_back = False
             changed = True
         else:
-            had_scene = bool(tab.scene.messages())
-            if not tab.scene.take_data(payload, message):
-                return self.active == name, False, False
-            changed = False
+            had_scene = bool(tab.versions[-1].scene.messages())
+            # Felix is stepping through this tab's older versions: he stays.
+            # Otherwise the tab shows its newest version from now on, set
+            # before a new version is kept so that the cap drops the oldest,
+            # not the version the tab showed when it was last on screen.
+            looking_back = name == self.active and not tab.newest()
+            if not looking_back:
+                tab.version_index = len(tab.versions) - 1
+            if asked and had_scene and tab.kind == SHOWN:
+                tab.keep_new_version(scene, version_name, now)
+                changed = True
+            else:
+                newest = tab.versions[-1]
+                newest.scene, newest.time = scene, now
+                # An unnamed version is named by its time, which moved.
+                changed = len(tab.versions) > 1
 
         self._models += 1
         tab.updated = self._models
@@ -286,6 +392,12 @@ class Tabs:
         if tab.error is not None:
             tab.error = None
             changed = True
+
+        if looking_back:
+            if not tab.changed:
+                tab.changed = True
+                changed = True
+            return False, True, changed
 
         if self.active is None:
             on_screen = True
@@ -313,13 +425,17 @@ class Tabs:
         return tab is not None and tab.scene.take_config(payload, message)
 
     def take_backend(self, payload):
-        """Keep the backend model for the tab of the last model message; whether that tab is on screen."""
+        """Keep the backend model for the tab of the last model message; whether it is on screen.
+
+        The last model went to its tab's newest version, so the backend model
+        belongs there too.
+        """
         name = self._last_model if self._last_model in self._tabs else self.active
         tab = self._tabs.get(name) if name is not None else None
         if tab is None:
             return True
-        tab.backend = payload
-        return name == self.active
+        tab.versions[-1].backend = payload
+        return name == self.active and tab.newest()
 
     # -- what the page asks for --------------------------------------------------
 
@@ -334,6 +450,26 @@ class Tabs:
         view = self._camera_for(self.active_tab(), self._tabs[name], camera)
         self._put_on_screen(name)
         return True, view
+
+    def select_version(self, name, index, camera=None):
+        """Put the version `index` of the tab `name` on screen: as `select`.
+
+        Stepping within the tab on screen keeps the camera: it is a blink
+        between two versions. Reaching the newest clears the tab's mark,
+        which a show while Felix looked back set.
+        """
+        if self.version(name, index) is None:
+            return False, None
+        tab = self._tabs[name]
+        if name != self.active:
+            tab.version_index = index
+            return self.select(name, camera)
+        if index == tab.version_index:
+            return False, None
+        tab.version_index = index
+        if tab.newest():
+            tab.changed = False
+        return True, KEEP
 
     def close(self, name):
         """Remove a tab: (whether the tab on screen changed, where the page's camera goes).
@@ -400,6 +536,11 @@ class Tabs:
                     "project": tab.project,
                     "changed": tab.changed,
                     "error": tab.error,
+                    "versions": [
+                        {"index": index, "name": version.name, "time": version.time}
+                        for index, version in enumerate(tab.versions)
+                    ],
+                    "version": tab.version_index,
                 }
                 for tab in self._tabs.values()
             ],

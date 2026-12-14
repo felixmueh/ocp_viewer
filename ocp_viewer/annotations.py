@@ -380,6 +380,10 @@ Tabs (ocp_viewer):
     project:    The project the tab belongs to, drawn as a row above its tabs; tabs are
                 told apart by project and scene. A show into a project other than the one
                 on screen only marks its tab changed. Default: none (the row "other").
+    new_version: Keep what the tab showed so far as an earlier version, which the page
+                steps back to, and put this model on top as the newest; a string names
+                the new version. Default False: the model replaces the newest version, so
+                re-showing while working does not pile up versions. At most 10 are kept.
 """
 
 
@@ -395,6 +399,9 @@ class AnnotatingViewer(Viewer):
     # carried next to the annotations; None for the default tab and for none.
     _scene: str | None = None
     _project: str | None = None
+    # True or the new version's name: the tab keeps its scene so far as an
+    # earlier version; None replaces the newest.
+    _new_version: bool | str | None = None
 
     def _tessellate(self, *cad_objs, **kwargs):
         result = super()._tessellate(*cad_objs, **kwargs)
@@ -404,6 +411,8 @@ class AnnotatingViewer(Viewer):
             result[1]["scene"] = self._scene
         if self._project:
             result[1]["project"] = self._project
+        if self._new_version:
+            result[1]["new_version"] = self._new_version
         return result
 
 
@@ -422,30 +431,35 @@ def with_annotations(viewer):
         text_scale=None,
         scene=None,
         project=None,
+        new_version=False,
         **kwargs,
     ):
         if scene is not None and not (isinstance(scene, str) and scene != ""):
             raise ValueError(f"scene= names a viewer tab and must be a non-empty string, not {scene!r}")
         if project is not None and not (isinstance(project, str) and project != ""):
             raise ValueError(f"project= names a viewer tab's project and must be a non-empty string, not {project!r}")
+        if not (isinstance(new_version, bool) or (isinstance(new_version, str) and new_version != "")):
+            raise ValueError(f"new_version= is True, False or the version's name, not {new_version!r}")
         viewer._annotations = encode_annotations(
             dims, labels, highlight, caption, scale_bar, text_scale
         )
         viewer._scene = scene
         viewer._project = project
+        viewer._new_version = new_version or None
         try:
             return core_show(*cad_objs, **kwargs)
         finally:
             viewer._annotations = None
             viewer._scene = None
             viewer._project = None
+            viewer._new_version = None
 
     signature = inspect.signature(core_show)
     params = list(signature.parameters.values())
     extra = [
         inspect.Parameter(name, inspect.Parameter.KEYWORD_ONLY, default=None)
         for name in (*ANNOTATION_KEYWORDS, "scene", "project")
-    ]
+    ] + [inspect.Parameter("new_version", inspect.Parameter.KEYWORD_ONLY, default=False)]
     # help() and inspect read it; a function object takes any attribute
     show.__signature__ = signature.replace(  # ty: ignore[unresolved-attribute]
         parameters=params + extra

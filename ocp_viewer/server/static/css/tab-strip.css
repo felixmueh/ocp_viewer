@@ -116,6 +116,30 @@
     cursor: pointer;
 }
 
+/* The version stepper on the tab on screen, `‹ 3/7 ›` */
+.ocp-tab-versions {
+    display: flex;
+    align-items: center;
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+}
+
+#ocp_tabs .ocp-tab-step {
+    padding: 0 3px;
+    border-radius: 3px;
+    font-size: 14px;
+    line-height: 1;
+}
+
+#ocp_tabs .ocp-tab-step:hover:not(:disabled) {
+    background: var(--ocp-tab-border);
+}
+
+#ocp_tabs .ocp-tab-step:disabled {
+    opacity: 0.3;
+    cursor: default;
+}
+
 .ocp-tab-close {
     padding: 0 4px;
     border-radius: 3px;

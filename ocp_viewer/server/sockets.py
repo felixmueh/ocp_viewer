@@ -249,7 +249,8 @@ def _backend(viewer, ws, payload):
 
 
 def _tab(viewer, request):
-    """The page's tab strip: `{"action": "select" | "close", "id": name}` or `{"action": "open", "path": path}`.
+    """The page's tab strip: `{"action": "select" | "close", "id": name}`, `{"action": "open", "path": path}`
+    or `{"action": "version", "id": name, "index": index}`, a step to one of the tab's versions.
 
     A project in the strip's top row is selected by its tab: the strip sends
     the id the `tabs` message gave the project.
@@ -262,6 +263,12 @@ def _tab(viewer, request):
     with viewer.scene_lock:
         if action == "select":
             changed, camera = viewer.tabs.select(name, page_camera(viewer))
+        elif action == "version":
+            index = request.get("index")
+            if not isinstance(index, int):
+                print(f"Warning: a version index must be a number, not {index!r}")
+                return
+            changed, camera = viewer.tabs.select_version(name, index, page_camera(viewer))
         elif action == "close":
             tab = viewer.tabs.get(name)
             changed, camera = viewer.tabs.close(name)
@@ -274,7 +281,7 @@ def _tab(viewer, request):
             return
         if changed:
             show_active(viewer, camera)
-            if action == "select":
+            if action in ("select", "version"):
                 send_tabs(viewer)
 
 

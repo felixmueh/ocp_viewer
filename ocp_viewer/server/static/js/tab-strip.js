@@ -13,6 +13,12 @@
  * then a new `tabs` message, which redraws the strip. The page title follows
  * the tab on screen, so Copy for agent, which puts the title in front of its
  * line, names the tab or file.
+ *
+ * A tab can hold several versions of its model, kept when an agent showed
+ * with `new_version`. The tab on screen then carries a stepper, `main ‹ 3/7 ›`,
+ * and `[` / `]` step back and forward (free in the viewer's keymap). The
+ * server sends the version's scene keeping the camera, so a step is a blink
+ * between two versions; the title and the tooltip name the version.
  */
 
 /**
@@ -24,6 +30,8 @@
 export function createTabStrip({ element, send, onResize }) {
     let lastHeight = element.offsetHeight;
     let menu = null;
+    // The tab on screen, as the last `tabs` message described it, for the keys.
+    let activeTab = null;
 
     function act(action, fields) {
         send({ command: "tab", text: { action, ...fields } });
@@ -61,6 +69,45 @@ export function createTabStrip({ element, send, onResize }) {
         dot.title = "Changed since you last looked";
         return dot;
     }
+
+    /** Its name, else its time as 24 h `HH:MM:SS`, as the server writes it in the page title. */
+    function versionName(version) {
+        if (version.name !== null) return version.name;
+        const time = new Date(version.time * 1000);
+        return [time.getHours(), time.getMinutes(), time.getSeconds()]
+            .map((part) => String(part).padStart(2, "0"))
+            .join(":");
+    }
+
+    function stepVersion(tab, by) {
+        const index = tab.version + by;
+        if (index >= 0 && index < tab.versions.length) act("version", { id: tab.id, index });
+    }
+
+    /** `‹ 3/7 ›` for the tab on screen, when it has more than one version. */
+    function stepper(tab) {
+        const box = document.createElement("span");
+        box.className = "ocp-tab-versions";
+        const back = button("ocp-tab-step", "‹", "Earlier version  [", () => stepVersion(tab, -1));
+        const forward = button("ocp-tab-step", "›", "Later version  ]", () => stepVersion(tab, 1));
+        back.disabled = tab.version === 0;
+        forward.disabled = tab.version === tab.versions.length - 1;
+        const count = document.createElement("span");
+        count.className = "ocp-tab-version";
+        count.textContent = `${tab.version + 1}/${tab.versions.length}`;
+        count.title = versionName(tab.versions[tab.version]);
+        box.append(back, count, forward);
+        return box;
+    }
+
+    document.addEventListener("keydown", (event) => {
+        if (event.key !== "[" && event.key !== "]") return;
+        if (event.ctrlKey || event.metaKey || event.altKey) return;
+        if (event.target instanceof HTMLElement && event.target.closest("input, textarea, [contenteditable]")) return;
+        if (activeTab === null || activeTab.versions.length < 2) return;
+        event.preventDefault();
+        stepVersion(activeTab, event.key === "[" ? -1 : 1);
+    });
 
     function recentItem(entry) {
         const path = entry.path;
@@ -125,6 +172,7 @@ export function createTabStrip({ element, send, onResize }) {
 
     function handle(message) {
         element.replaceChildren();
+        activeTab = message.tabs.find((tab) => tab.id === message.active) ?? null;
         const projects = message.projects ?? [];
         const current = projects.find((project) => project.active) ?? null;
 
@@ -157,6 +205,7 @@ export function createTabStrip({ element, send, onResize }) {
             label.className = "ocp-tab-label";
             label.textContent = tab.label;
             item.append(label);
+            if (tab === activeTab && tab.versions.length > 1) item.append(stepper(tab));
             if (tab.changed) item.append(changedDot());
             item.append(button("ocp-tab-close", "×", "Close", () => act("close", { id: tab.id })));
             item.addEventListener("click", () => act("select", { id: tab.id }));
