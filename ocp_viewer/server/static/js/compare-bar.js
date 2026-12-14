@@ -10,10 +10,11 @@
  * reason the server gives ("no baseline: shift-click a tab").
  *
  * The keys, free in the viewer's keymap: `O` turns side by side on, and off
- * again, `w` split, `d` the boolean diff; each later mode adds itself to
- * `MODES`. `q` (or `⇄`) swaps A and B in the modes that have sides (`SWAPS`);
- * the server keeps the swap, and the text says the sides in the order they are
- * drawn, left first (in the diff: the first is the one whose own volume is green).
+ * again, `w` split, `o` the edges overlay, `d` the boolean diff; each later
+ * mode adds itself to `MODES`. `q` (or `⇄`) swaps A and B in the modes that
+ * have sides (`SWAPS`); the server keeps the swap, and the text says the sides
+ * in the order they are drawn, left first (in the overlay: the solid one first;
+ * in the diff: the first is the one whose own volume is green).
  *
  * A mode the server computes in the background (the diff) is in
  * `compare.busy` meanwhile, and its button spins; the others stay usable.
@@ -23,11 +24,12 @@
 const MODES = [
     ["side", "side by side", "Side by side: A and the pinned versions in a row", "O"],
     ["split", "split", "Split: A and B either side of a divider you drag", "w"],
+    ["overlay", "edges overlay", "Edges overlay: B's edges in blue over solid A", "o"],
     ["diff", "diff", "Boolean diff: only in A green, only in B red, in both grey", "d"]
 ];
 
 // The modes in which swap exchanges A and B; it is greyed in the others.
-const SWAPS = new Set(["split", "diff"]);
+const SWAPS = new Set(["split", "overlay", "diff"]);
 const SWAP_KEY = "q";
 
 /**

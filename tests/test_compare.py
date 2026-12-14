@@ -486,3 +486,77 @@ def test_the_measure_tools_measure_both_sides_of_the_split_and_the_side_by_side_
         next_scene(page)
         r.python("B", backend_model("v2 thicker"), reply=True)
         assert loads[-1]["parts"][0]["parts"][0]["shape"] == {"obj": "brep of v2 thicker"}
+
+
+# ==============================================================================
+# Edges overlay: B's edges in one colour over solid A
+# ==============================================================================
+
+
+def leaves(scene):
+    """The composed model's leaves: {name of their group: [(part name, state, edge colour), ...]}."""
+    return {
+        group["name"].replace("∕", "/"): [
+            (part["name"], part.get("state"), part.get("edge_color")) for part in group["parts"]
+        ]
+        for group in scene["data"]["shapes"]["parts"]
+    }
+
+
+def with_states(message):
+    """The model message with every leaf's state, as `show()` sends it: faces and edges on."""
+    for part in message["data"]["shapes"]["parts"]:
+        part["state"] = [1, 1]
+    return message
+
+
+def test_overlay_draws_b_as_edges_in_one_colour_over_solid_a_and_keeps_the_camera(standalone):
+    r = standalone()
+    with r.browser() as page:
+        r.python("D", with_states(model("v1")))
+        r.python("D", with_states(model("v2", new_version=True)))
+        next_scene(page), next_scene(page)
+        tab_action(page, "compare", mode="overlay")
+
+        overlay = next_scene(page)
+        assert sides(overlay) == {"A main 2/2": (0.0, ["v2"]), "B main 1/2": (0.0, ["v1"])}, "both where they are"
+        assert leaves(overlay) == {
+            "A main 2/2": [("v2", [1, 1], None)],
+            "B main 1/2": [("v1", [0, 1], "#0073ff")],
+        }, "A as it was shown; of B its edges only, in the overlay's colour"
+        assert overlay["config"]["states"] == {
+            "/compare/A main 2∕2/v2": [1, 1],
+            "/compare/B main 1∕2/v1": [0, 1],
+        }, "the page applies these over the states it had, which a swap would put back"
+        assert overlay["config"]["resetCamera"] == "keep"
+        assert overlay["data"]["shapes"].get("annotations", {}).get("labels", []) == []
+
+        compare = strip(page)["compare"]
+        assert compare["mode"] == "overlay"
+        assert compare["modes"]["overlay"] is None
+
+
+def test_swap_in_the_overlay_draws_b_solid_and_a_as_edges_keeping_the_camera(standalone):
+    r = standalone()
+    with r.browser() as page:
+        r.python("D", with_states(model("v1")))
+        r.python("D", with_states(model("v2", new_version=True)))
+        next_scene(page), next_scene(page)
+        report_camera(r, page, CAMERA)
+        tab_action(page, "compare", mode="overlay")
+        next_scene(page)
+        strip(page)
+
+        tab_action(page, "swap")
+        swapped = next_scene(page)
+        assert leaves(swapped) == {
+            "A main 2/2": [("v2", [0, 1], "#0073ff")],
+            "B main 1/2": [("v1", [1, 1], None)],
+        }
+        assert swapped["config"]["states"]["/compare/B main 1∕2/v1"] == [1, 1]
+        assert swapped["config"]["resetCamera"] == "keep"
+        assert "position" not in swapped["config"], "the camera stays where Felix has it"
+        assert strip(page)["compare"]["swapped"] is True
+
+        tab_action(page, "swap")
+        assert leaves(next_scene(page))["B main 1/2"] == [("v1", [0, 1], "#0073ff")], "and back"

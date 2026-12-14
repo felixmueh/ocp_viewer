@@ -29,16 +29,19 @@ shape trees become groups of one model, moved along X, and the labels are the
 fork's `labels=` annotations. `split` puts A and B, the first side, as two
 groups of one model at the same place; the page tells the renderer which group
 to draw on which side of its divider (three-cad-viewer's `Viewer.setSplit`).
+`overlay` (edges overlay) puts A and B at the same place too, A solid and of B
+its edges only, in one colour (the leaves' `edge_color`, which three-cad-viewer
+draws over other edges, and as feature edges on a mesh, which has none).
 `diff` (boolean diff) draws what only A has green (added, A being usually
 the newest), what only B has red (removed) and what both have grey, from
 three booleans on the versions' B-reps, which take seconds and so run in a
-worker process (diff.py) while A stays on screen. The later modes (overlay)
-extend `MODES` and `_compose`.
+worker process (diff.py) while A stays on screen.
 
 Swap exchanges A and B in the mode on screen (`Comparison.swapped`): which
 side of the split each is on, and for the later modes which is solid or which
 way the diff reads. A mode says what swap does in it (`Mode.swap`): the page
-swaps split's sides by itself, from the `tabs` message, without a new scene.
+swaps split's sides by itself, from the `tabs` message, without a new scene;
+the overlay is composed again, with B solid and A's edges over it.
 
 The camera: entering side by side fits the view to the row, and leaving it
 restores the page's camera from before. The other modes keep the camera
@@ -94,11 +97,13 @@ class Mode:
 
 SIDE = "side"
 SPLIT = "split"
+OVERLAY = "overlay"
 DIFF = "diff"
 # The modes in the order the toolbar shows them; each later mode adds itself.
 MODES = {
     SIDE: Mode(keeps_camera=False),
     SPLIT: Mode(keeps_camera=True, swap=SWAP_IN_PAGE),
+    OVERLAY: Mode(keeps_camera=True, swap=SWAP_IN_SCENE),
     DIFF: Mode(keeps_camera=True, swap=SWAP_IN_SCENE),
 }
 
@@ -115,6 +120,10 @@ MIN_GAP = 1.0
 
 # Where a side's label plate goes from the top of the side, in screen pixels (x, y up).
 LABEL_LEADER = [0.0, 40.0]
+
+# The colour of the edges the overlay draws over the solid side: a clear blue,
+# apart from the default part colours and the black or grey edges.
+OVERLAY_EDGE_COLOR = "#0073ff"
 
 # The composed scenes kept; a few, so that flipping between versions finds them.
 MAX_CACHED = 8
@@ -323,14 +332,19 @@ class Comparison:
 
     def _compose(self, a, sides):
         """The scene of the mode on screen, as a model message in a Scene of its own, and its groups."""
-        # Split shows A and the first side only; side by side all of them.
-        everyone = [a, sides[0]] if self.mode == SPLIT else [a, *sides]
+        # Side by side shows A and all the sides; the others A and the first.
+        everyone = [a, *sides] if self.mode == SIDE else [a, sides[0]]
         messages = [side.version.scene.model() for side in everyone]
         if any(message is None for message in messages):
             # A side was cleared: nothing to lay out but A.
             return a.version.scene, []
         labels = [self.label(side, a) for side in everyone]
-        composed = split(messages, labels) if self.mode == SPLIT else side_by_side(messages, labels)
+        if self.mode == SIDE:
+            composed = side_by_side(messages, labels)
+        elif self.mode == OVERLAY:
+            composed = overlay(messages, labels, solid=1 if self.swapped else 0)
+        else:
+            composed = split(messages, labels)
         scene = Scene()
         scene.take_data(orjson.dumps(composed).decode("utf-8"), composed)
         groups = [
@@ -484,6 +498,66 @@ def split(messages, labels):
     # scene with KEEP); a page that opens later gets a reset, as for any kept show.
     merged["config"]["resetCamera"] = "keep"
     return merged
+
+
+# ==============================================================================
+# Edges overlay: one side solid, the other's edges over it in one colour
+# ==============================================================================
+
+
+def overlay(messages, labels, solid):
+    """One model message with A's and B's models at the same place, `messages[solid]` solid, the other as edges.
+
+    The edges side's shapes keep their edges only, in OVERLAY_EDGE_COLOR (the
+    leaf's `edge_color`, which three-cad-viewer keeps through the black edges
+    setting, draws over the solid side's own edges where they lie on each
+    other, faint where the solid side hides them, so that what A filled of
+    B's shows too, and on a mesh, which has no edges, draws its feature
+    edges). The solid side is drawn as it was shown, its own edges included:
+    a part's outline that did not change shows as blue on black.
+
+    The page restores the tree states it had for the ids that are still there,
+    which after a swap are the same ids with faces and edges the other way
+    round; the states go in the config too, which the page applies instead.
+    The annotations are A's only, as in split.
+    """
+    merged = _merge(messages, labels, [0.0] * len(messages))
+    groups = merged["data"]["shapes"]["parts"]
+    for position, group in enumerate(groups):
+        if position != solid:
+            _edges_only(group, OVERLAY_EDGE_COLOR)
+    a_annotations = messages[0]["data"]["shapes"].get("annotations")
+    if a_annotations:
+        merged["data"]["shapes"]["annotations"] = a_annotations
+    merged["config"]["states"] = _states(merged["data"]["shapes"])
+    merged["config"]["resetCamera"] = "keep"
+    return merged
+
+
+def _edges_only(node, color):
+    """Hide the faces of every shape under `node` and colour every edge `color`.
+
+    A leaf of edges alone (a sketch, a wire) is coloured too; vertices stay
+    as they are.
+    """
+    for part in node.get("parts") or []:
+        if "parts" in part:
+            _edges_only(part, color)
+        elif part.get("type") in ("shapes", "edges"):
+            part["edge_color"] = color
+            if part.get("type") == "shapes" and part.get("state"):
+                part["state"] = [0, part["state"][1]]
+
+
+def _states(node, into=None):
+    """{leaf id: its state}, for every leaf under `node` that has one."""
+    into = {} if into is None else into
+    for part in node.get("parts") or []:
+        if "parts" in part:
+            _states(part, into)
+        elif part.get("state") is not None:
+            into[part["id"]] = part["state"]
+    return into
 
 
 # ==============================================================================
