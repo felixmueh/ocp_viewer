@@ -85,8 +85,10 @@ limitations under the License.
             // `?spacemouse=wss://host:port/` dials a driver elsewhere.
             const spaceMouse = new URLSearchParams(location.search).get("spacemouse");
             // The compare split the server asked for last (compare-bar.js
-            // splitOf), and the viewer to draw it, once the core has built one.
+            // splitOf) and the toolbar's compare button as the compare bar set
+            // it last, and the viewer to draw them, once the core has built one.
             let split = null;
+            let compareButton = null;
             let pageViewer = null;
             // Where Felix leaves the divider goes to the server, which keeps
             // it for every page and a reload and sends it back in `tabs`.
@@ -104,6 +106,7 @@ limitations under the License.
                     }
                     pageViewer = this;
                     this.setSplit(withDividerReport(split));
+                    this.setCompareButton(compareButton);
                 }
             }
 
@@ -160,14 +163,21 @@ limitations under the License.
                 onResize: () => page.resize()
             });
             // The compare toolbar over the bottom of the view
-            // (static/js/compare-bar.js), drawn from the same `tabs` message;
-            // hidden with the strip, by `?tabs=0`, for screenshots.
+            // (static/js/compare-bar.js), drawn from the same `tabs` message,
+            // and the compare button in the renderer's toolbar that turns it
+            // on; both hidden with the strip, by `?tabs=0`, for screenshots.
             const compareElement = document.getElementById("ocp_compare");
             compareElement.classList.toggle("ocp-compare-dark", dark);
-            if (tabsElement.style.display === "none") compareElement.style.display = "none";
+            const withTabs = tabsElement.style.display !== "none";
+            if (!withTabs) compareElement.style.display = "none";
             const compareBar = createCompareBar({
                 element: compareElement,
-                send: (message) => comms.sendStatus(message)
+                send: (message) => comms.sendStatus(message),
+                setButton: (options) => {
+                    if (!withTabs) return;
+                    compareButton = options;
+                    pageViewer?.setCompareButton(compareButton);
+                }
             });
             // Every message from the server arrives as a window message, and
             // the core parses each; a model is large, so the strip looks at

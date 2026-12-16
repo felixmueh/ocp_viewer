@@ -66,10 +66,6 @@
     cursor: default;
 }
 
-#ocp_compare .ocp-compare-fold {
-    opacity: 0.75;
-}
-
 #ocp_compare .ocp-compare-mode-on {
     border-color: var(--ocp-compare-accent);
     background: var(--ocp-compare-accent);
