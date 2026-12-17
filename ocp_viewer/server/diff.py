@@ -49,7 +49,8 @@ import multiprocessing
 import threading
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from enum import Enum
 
 import orjson
 
@@ -81,11 +82,6 @@ PIECES = (BOTH, FIRST_ONLY, SECOND_ONLY)
 FIRST_WHOLE = "first whole"
 SECOND_WHOLE = "second whole"
 
-# How a pair of parts differs (`_classify`).
-IDENTICAL = "identical"
-MOVED = "moved"
-CHANGED = "changed"
-MOVED_AND_CHANGED = "moved and changed"
 
 # A result with less volume than this (mm³) is empty: two versions that agree
 # on a face leave slivers of rounding there.
@@ -116,6 +112,72 @@ SHOWN_SHIFT = 0.05
 IDENTITY = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]]
 
 
+class PartClass(Enum):
+    """How a pair of parts differs (`_classify`)."""
+
+    IDENTICAL = "identical"
+    MOVED = "moved"
+    CHANGED = "changed"
+    MOVED_AND_CHANGED = "moved and changed"
+
+    @property
+    def moved(self):
+        """Whether the part is somewhere else: drawn in the blue tint, with its old place as edges."""
+        return self in (PartClass.MOVED, PartClass.MOVED_AND_CHANGED)
+
+    @property
+    def changed(self):
+        """Whether its shape changed, which takes booleans."""
+        return self in (PartClass.CHANGED, PartClass.MOVED_AND_CHANGED)
+
+
+@dataclass(frozen=True)
+class Motion:
+    """A rigid move as the page animates it: turned by `angle` degrees about `axis` through `centre`, then shifted.
+
+    `centre` is the part's centre of mass where the move starts, `shift`
+    how far that centre goes; `angle` is never negative, its direction is
+    in `axis` (the right-hand way round it).
+    """
+
+    centre: tuple[float, ...]
+    shift: tuple[float, ...]
+    axis: tuple[float, ...]
+    angle: float
+
+    def reversed(self):
+        """The move the other way: from where it ends, back by the same turn and shift."""
+        return Motion(
+            centre=tuple(c + d for c, d in zip(self.centre, self.shift)),
+            shift=tuple(-value for value in self.shift),
+            axis=tuple(-value for value in self.axis),
+            angle=self.angle,
+        )
+
+
+@dataclass(frozen=True)
+class Part:
+    """A pair of parts, one from each version, as the worker found them (`boolean_diff`).
+
+    Plain values only, since it comes back from the worker process pickled.
+    """
+
+    # Its path below the model's root, `sub/bracket`.
+    path: str
+    part_class: PartClass
+    # {role: the worker's leaf name}: FIRST_WHOLE, SECOND_WHOLE, and the
+    # pieces of a changed part that are not empty.
+    leaves: dict
+    # The placement that takes the second version's part to the first's,
+    # [translation, quaternion]; the identity unless it moved.
+    transform: list
+    # The same move as the page animates it, None unless it moved.
+    motion: Motion | None
+    # Each version's part's bounding box where it is: [low, high].
+    first_box: list
+    second_box: list
+
+
 @dataclass(frozen=True)
 class DiffResult:
     """A finished diff of a pair of versions: its pieces, or why it failed."""
@@ -128,7 +190,7 @@ class DiffResult:
     data: dict | None = None
     measured: dict | None = None
     # The paired parts, how each differs and which leaves are its (`boolean_diff`).
-    parts: tuple = ()
+    parts: tuple[Part, ...] = ()
     error: str | None = None
 
     def drawn(self, a_backend, a_letter, b_letter, swapped, changes_shown=True):
@@ -175,6 +237,8 @@ class DiffResult:
             SECOND_ONLY: (f"{second_letter}\u2212{first_letter}", REMOVED_COLOR if to_first else ADDED_COLOR, 1.0),
         }
         tree = _DrawnTree(self.data, self.measured)
+        # The size moves are measured against: both versions, where they are.
+        diagonal = _diagonal(self.data["shapes"].get("bb") or {})
 
         # The unpaired parts, one whole against one whole, at the top. With
         # shape changes hidden, the version read to's whole is grey: what
@@ -191,56 +255,56 @@ class DiffResult:
         moves = []
         labels = []
         for part in self.parts:
-            path = f"{DIFF_ROOT}/{part['path']}"
-            leaves = part["leaves"]
-            kind = part["class"]
-            if kind == IDENTICAL:
+            path = f"{DIFF_ROOT}/{part.path}"
+            leaves = part.leaves
+            if part.part_class is PartClass.IDENTICAL:
                 tree.leaf(path, looks[BOTH][0], COMMON_COLOR, COMMON_ALPHA, leaves[SECOND_WHOLE])
-            elif kind == CHANGED and not changes_shown:
+            elif part.part_class is PartClass.CHANGED and not changes_shown:
                 whole, letter = (FIRST_WHOLE, first_letter) if to_first else (SECOND_WHOLE, second_letter)
                 tree.leaf(path, letter, COMMON_COLOR, COMMON_ALPHA, leaves[whole])
-            elif kind == CHANGED:
+            elif part.part_class is PartClass.CHANGED:
                 for role in PIECES:
                     if role in leaves:
                         tree.leaf(path, *looks[role], leaves[role])
             else:
+                assert part.motion is not None, "a moved part has its motion"
                 # Every leaf of a pair is in the second version's frame
                 # (`boolean_diff`), and `transform` takes it to the first's.
-                transform = part["transform"]
+                transform = part.transform
                 to_place, from_place = (transform, IDENTITY) if to_first else (IDENTITY, transform)
                 # The group: at rest where the version read to has the part;
                 # its leaves, with the group at no `loc`, where the version
                 # read from has it, which is where the animation starts.
                 moving = f"{path}/{MOVING}"
-                tree.group(moving, loc=transform if to_first else _inverse(transform))
-                body = SECOND_WHOLE if kind == MOVED else BOTH
+                tree.group(moving, loc=transform if to_first else _inverse_placement(transform))
+                body = BOTH if part.part_class.changed else SECOND_WHOLE
                 if body in leaves:
                     tree.leaf(
                         moving, looks[BOTH][0], MOVED_COLOR, MOVED_ALPHA, leaves[body],
                         at=from_place, world=to_place, edge_color=MOVED_COLOR,
                     )
-                if kind == MOVED_AND_CHANGED:
+                if part.part_class.changed:
                     for role in (FIRST_ONLY, SECOND_ONLY):
                         if role in leaves:
                             tree.leaf(moving, *looks[role], leaves[role], at=from_place, world=to_place)
-                # Its old place: the version read from's own shape, edges only.
-                ghost = SECOND_WHOLE if to_first or kind == MOVED else FIRST_WHOLE
+                # Its old place: the version read from's own shape, edges
+                # only. Read from the first, that is FIRST_WHOLE (the first's
+                # shape brought back to the second's frame), which only a
+                # changed part has; an only moved part's is the second's.
+                ghost = FIRST_WHOLE if part.part_class.changed and not to_first else SECOND_WHOLE
                 tree.leaf(
                     path, second_letter if to_first else first_letter, MOVED_COLOR, 1.0, leaves[ghost],
                     at=from_place, world=from_place, edge_color=MOVED_COLOR, edges_only=True,
                 )
-                motion = part["motion"] if to_first else _reversed(part["motion"])
+                motion = part.motion if to_first else part.motion.reversed()
                 text = delta_text(motion)
-                moves.append({"path": moving, **motion, "label": text})
-                (low, high) = part["boxes"]["first" if to_first else "second"]
+                moves.append({"path": moving, **asdict(motion), "label": text, "shown": _shown(motion, diagonal)})
+                (low, high) = part.first_box if to_first else part.second_box
                 labels.append(
                     {"at": [(low[0] + high[0]) / 2, (low[1] + high[1]) / 2, high[2]], "text": text, "group": moving}
                 )
 
         shapes = {**self.data["shapes"], "id": DIFF_ROOT, "name": DIFF_ROOT[1:], "parts": tree.root["parts"]}
-        diagonal = _diagonal(shapes.get("bb") or {})
-        for move in moves:
-            move["shown"] = _shown(move, diagonal)
         if labels:
             shapes["annotations"] = {"labels": _merged_labels(labels, diagonal)}
         data = {**self.data, "shapes": shapes}
@@ -341,22 +405,12 @@ def _compose(outer, inner):
     return [[t1[i] + moved[i] for i in range(3)], q]
 
 
-def _inverse(placement):
+def _inverse_placement(placement):
+    """The placement ([translation, quaternion]) that undoes `placement`."""
     (t, (x, y, z, w)) = placement
     q = [-x, -y, -z, w]
     back = _rotate(q, t)
     return [[-back[0], -back[1], -back[2]], q]
-
-
-def _reversed(motion):
-    """The move the other way: from where it ends, back by the same turn and shift."""
-    centre, shift = motion["centre"], motion["shift"]
-    return {
-        "centre": [centre[i] + shift[i] for i in range(3)],
-        "shift": [-value for value in shift],
-        "axis": [-value for value in motion["axis"]],
-        "angle": motion["angle"],
-    }
 
 
 def delta_text(motion):
@@ -371,10 +425,10 @@ def delta_text(motion):
         return text.replace("-", "\u2212")
 
     parts = []
-    shifts = [f"\u0394{axis} {signed(value, 2)}" for axis, value in zip("xyz", motion["shift"]) if abs(value) >= 0.005]
+    shifts = [f"\u0394{axis} {signed(value, 2)}" for axis, value in zip("xyz", motion.shift) if abs(value) >= 0.005]
     if shifts:
         parts.append(" ".join(shifts))
-    angle, axis = motion["angle"], motion["axis"]
+    angle, axis = motion.angle, motion.axis
     if angle >= 0.05:
         main = max(range(3), key=lambda i: abs(axis[i]))
         if abs(abs(axis[main]) - 1) < 1e-4:
@@ -397,8 +451,8 @@ def _diagonal(box):
 
 def _shown(motion, diagonal):
     """How many times larger the animation shows a move: 1 unless it is tiny (as the prototype's `k`)."""
-    shift = math.hypot(*motion["shift"])
-    angle = motion["angle"]
+    shift = math.hypot(*motion.shift)
+    angle = motion.angle
     if shift >= TINY_SHIFT * diagonal or angle >= TINY_TURN:
         return 1.0
     if shift == 0:
@@ -511,16 +565,13 @@ def boolean_diff(first_backend, second_backend):
     4. Tessellate it all at once, every paired leaf in the second version's
        frame; the drawn model places them.
 
-    The parts: one {"path", "class", "leaves": {role: leaf name},
-    "transform", "motion", "boxes"} per pair, where `transform` takes the
-    second version's part to the first's ([translation, quaternion]),
-    `motion` says it as a turn about the second's centre of mass and a
-    shift (`DiffResult.drawn`), None unless it moved, and `boxes` are each
-    version's part's bounding box where it is, {"first", "second"}: [low, high].
+    The parts: one `Part` per pair; its `motion` is the move as a turn
+    about the second's centre of mass and a shift.
 
     Imports here: the worker is spawned and imports only what the diff needs,
     and the server process does not import OCP for this module.
     """
+    import numpy as np
     from ocp_tessellate.convert import tessellate_group, to_ocpgroup
     from ocp_tessellate.kernels import encode_kernel_shapes
     from ocp_tessellate.utils import numpy_to_buffer_json
@@ -532,28 +583,31 @@ def boolean_diff(first_backend, second_backend):
     drawn = []
     parts = []
     for number, (path, first, second) in enumerate(pairs):
-        kind, transform = _classify(first, second)
+        part_class, transform = _classify(first, second)
         leaves = {}
 
+        # `number` and `leaves` bound as defaults, so that the closure
+        # cannot see a later pass's (ruff B023); it is only called in this one.
         def draw(role, shape, number=number, leaves=leaves):
             leaves[role] = f"{number}.{role}"
             drawn.append((leaves[role], shape))
 
         draw(SECOND_WHOLE, second)
-        if kind in (CHANGED, MOVED_AND_CHANGED):
-            first_back = first if _is_identity(transform) else first.Moved(_location(_inverted(transform)))
+        if part_class.changed:
+            first_back = first if _is_identity(transform) else first.Moved(_location(np.linalg.inv(transform)))
             draw(FIRST_WHOLE, first_back)
             for role, piece in _three_booleans([first_back], [second]).items():
                 draw(role, piece)
         parts.append(
-            {
-                "path": path,
-                "class": kind,
-                "leaves": leaves,
-                "transform": _placement(transform),
-                "motion": _motion(transform, _properties(second)["centre"]) if kind in (MOVED, MOVED_AND_CHANGED) else None,
-                "boxes": {"first": _box(first), "second": _box(second)},
-            }
+            Part(
+                path=path,
+                part_class=part_class,
+                leaves=leaves,
+                transform=_placement(transform),
+                motion=_motion(transform, _properties(second)["centre"]) if part_class.moved else None,
+                first_box=_box(first),
+                second_box=_box(second),
+            )
         )
     if first_rest or second_rest:
         drawn.extend(_three_booleans(first_rest, second_rest).items())
@@ -665,7 +719,7 @@ def _three_booleans(firsts, seconds):
         builder.MakeCompound(compound)
         for shape in firsts or seconds:
             builder.Add(compound, shape)
-        return {FIRST_ONLY if firsts else SECOND_ONLY: compound} if _volume(compound) > MIN_VOLUME else {}
+        return {FIRST_ONLY if firsts else SECOND_ONLY: compound} if _volume_properties(compound).Mass() > MIN_VOLUME else {}
 
     filler = BOPAlgo_PaveFiller()
     arguments = List_TopoDS_Shape()
@@ -696,16 +750,17 @@ def _three_booleans(firsts, seconds):
         FIRST_ONLY: boolean(cut, firsts, seconds),
         SECOND_ONLY: boolean(cut, seconds, firsts),
     }
-    return {role: shape for role, shape in pieces.items() if _volume(shape) > MIN_VOLUME}
+    return {role: shape for role, shape in pieces.items() if _volume_properties(shape).Mass() > MIN_VOLUME}
 
 
-def _volume(shape):
+def _volume_properties(shape):
+    """A shape's volume properties (OCCT's GProp_GProps): its volume is `Mass()`."""
     from OCP.BRepGProp import BRepGProp
     from OCP.GProp import GProp_GProps
 
     properties = GProp_GProps()
     BRepGProp.VolumeProperties_s(shape, properties)
-    return properties.Mass()
+    return properties
 
 
 def _box(*shapes):
@@ -763,13 +818,13 @@ def _classify(first, second):
         if fits[0] is location:
             best = location
         else:
-            best = min(fits, key=lambda m: (round(_motion(m, second_properties["centre"])["angle"], 3), np.linalg.norm(m[:3, 3])))
-        return (IDENTICAL if _is_identity(best) else MOVED), best
+            best = min(fits, key=lambda m: (round(_motion(m, second_properties["centre"]).angle, 3), np.linalg.norm(m[:3, 3])))
+        return (PartClass.IDENTICAL if _is_identity(best) else PartClass.MOVED), best
     if not _is_identity(location):
         first_box = _box(first)
         if _overlap(first_box, _moved_box(_box(second), location)) > _overlap(first_box, _box(second)):
-            return MOVED_AND_CHANGED, location
-    return CHANGED, np.eye(4)
+            return PartClass.MOVED_AND_CHANGED, location
+    return PartClass.CHANGED, np.eye(4)
 
 
 def _properties(shape):
@@ -782,8 +837,7 @@ def _properties(shape):
     from OCP.TopExp import TopExp_Explorer
     from OCP.TopoDS import TopoDS
 
-    volume = GProp_GProps()
-    BRepGProp.VolumeProperties_s(shape, volume)
+    volume = _volume_properties(shape)
     area = GProp_GProps()
     BRepGProp.SurfaceProperties_s(shape, area)
     centre = volume.CentreOfMass()
@@ -931,15 +985,17 @@ def _matrix(location):
 
 
 def _is_identity(transform):
+    """Whether a 4x4 transform leaves a part where it is, but for rounding.
+
+    The location of an unmoved part comes back through JSON, quaternions and
+    a matrix product, whose rounding stays far below these bounds, which in
+    turn are far below a move anyone makes: a rotation entry off by 1e-6
+    moves a point 1 m from the axis by 1 µm, MAP_TOLERANCE, and 1e-5 mm is a
+    hundredth of that.
+    """
     import numpy as np
 
     return bool(np.abs(transform[:3, :3] - np.eye(3)).max() < 1e-6 and np.abs(transform[:3, 3]).max() < 1e-5)
-
-
-def _inverted(transform):
-    import numpy as np
-
-    return np.linalg.inv(transform)
 
 
 def _quaternion(rotation):
@@ -981,7 +1037,7 @@ def _location(transform):
 
 
 def _motion(transform, centre):
-    """The transform as a turn about `centre` and a shift of it: {"centre", "shift", "axis", "angle" (degrees)}."""
+    """The 4x4 transform as a `Motion`: a turn about `centre` and a shift of it."""
     import numpy as np
 
     rotation = transform[:3, :3]
@@ -998,9 +1054,9 @@ def _motion(transform, centre):
             axis = directions[:, moments.argmax()]
         axis = axis / np.linalg.norm(axis)
     shift = (rotation @ centre + transform[:3, 3]) - centre
-    return {
-        "centre": [float(value) for value in centre],
-        "shift": [float(value) for value in shift],
-        "axis": [float(value) for value in axis],
-        "angle": angle,
-    }
+    return Motion(
+        centre=tuple(float(value) for value in centre),
+        shift=tuple(float(value) for value in shift),
+        axis=tuple(float(value) for value in axis),
+        angle=angle,
+    )

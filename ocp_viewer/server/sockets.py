@@ -481,25 +481,10 @@ def _tab(viewer, request):
             _swap(viewer)
             return
         elif action == "changes":
-            shown = request.get("shown")
-            if not isinstance(shown, bool):
-                print(f"Warning: the shape changes switch needs true or false, not {shown!r}")
-                return
-            # The page asks for the state it wants, not a toggle, so that two
-            # pages pressing at once agree.
-            with _redrawn_if_changed(viewer):
-                viewer.compare.show_changes(shown)
-            send_tabs(viewer)
+            _compare_switch(viewer, "shape changes", request.get("shown"), viewer.compare.show_changes)
             return
         elif action == "animate":
-            on = request.get("on")
-            if not isinstance(on, bool):
-                print(f"Warning: the animate switch needs true or false, not {on!r}")
-                return
-            # As the shape changes switch, the state the page wants. Nothing
-            # is drawn again: each page moves the groups of the diff it has.
-            viewer.compare.animate(on)
-            send_tabs(viewer)
+            _compare_switch(viewer, "animate", request.get("on"), viewer.compare.animate)
             return
         elif action == "split":
             position = request.get("position")
@@ -560,6 +545,21 @@ def _swap(viewer):
         return
     with _redrawn_if_changed(viewer):
         viewer.compare.swap()
+    send_tabs(viewer)
+
+
+def _compare_switch(viewer, name, on, apply):
+    """Set a switch of the comparison, `apply(on)`, to the state the page asks for.
+
+    The state, not a toggle, so that two pages pressing at once agree. The
+    scene is sent again if the switch changes it (shape changes); animate
+    changes none: each page moves the groups of the diff it has.
+    """
+    if not isinstance(on, bool):
+        print(f"Warning: the {name} switch needs true or false, not {on!r}")
+        return
+    with _redrawn_if_changed(viewer):
+        apply(on)
     send_tabs(viewer)
 
 

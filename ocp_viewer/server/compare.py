@@ -342,21 +342,24 @@ class Comparison:
             "moves": self._moves(tabs, lineup),
         }
 
-    def _comparing(self, tabs, lineup):
-        """Whether the mode on screen draws A against B now; else A is drawn alone and the toolbar says why."""
-        return self.mode is not None and lineup is not None and lineup.b is not None and self.why_not(tabs)[self.mode] is None
+    def _mode_comparing(self, tabs, lineup):
+        """The mode on screen while it draws A against B; None while A is drawn alone, and the toolbar says why."""
+        if self.mode is None or lineup is None or lineup.b is None or self.why_not(tabs)[self.mode] is not None:
+            return None
+        return MODES[self.mode]
 
     def _moves(self, tabs, lineup):
-        if not self._comparing(tabs, lineup) or not MODES[self.mode].from_breps:
+        mode = self._mode_comparing(tabs, lineup)
+        if mode is None or not mode.from_breps:
             return []
         drawn = self._drawn_diff(lineup)
         return [] if drawn is None else drawn.moves
 
     def _legend(self, tabs, lineup):
         """What the colours on screen mean, while the mode on screen draws its own (`Mode.legend`)."""
-        if not self._comparing(tabs, lineup):
+        mode = self._mode_comparing(tabs, lineup)
+        if mode is None:
             return []
-        mode = MODES[self.mode]
         if mode.from_breps:
             drawn = self._drawn_diff(lineup)
             # A is on screen, in its own colours, while its diff is computed.
