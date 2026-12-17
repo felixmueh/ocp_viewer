@@ -25,7 +25,8 @@ writes are folded into its next round.
 A closed tab lives only on disk: its record keeps the Tab until the writer has
 written it, then only its index entry and the tab's names, which frees the
 tab's memory. It is dropped 14 days after it closed. `closed_tabs` and
-`take_closed` are for bringing one back.
+`take_closed` are for bringing one back (`sockets.reopen`: the page's
+"Recently closed" and its `u` key).
 
 Not kept: pins and the comparison (compare.py), which live in memory only
 (TODO: the tab-links spec leaves keeping them for later), and the diff
@@ -61,7 +62,7 @@ from pathlib import Path
 import orjson
 
 from .scene import Scene
-from .tabs import FILE, FileSignature, Tab, Version
+from .tabs import FILE, OTHER, FileSignature, Tab, Version
 
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "ocp_viewer"
 
@@ -93,12 +94,25 @@ class ClosedTab:
     closed_at: float
     # Its place in its project's row when it was closed.
     row: int
+    # A file tab's file at its last load (`FileTabs.signature`), so a
+    # reopened one is read again only if the file changed meanwhile.
+    signature: FileSignature | None = None
     entry: dict | None = None
 
     @property
     def name(self):
         """The tab's id (`tabs.tab_id`)."""
         return self.tab.name
+
+    def describe(self):
+        """What the page's "Recently closed" lists of it (viewer.py's `tabs` message)."""
+        tab = self.tab
+        return {
+            "id": tab.name,
+            "label": tab.label(),
+            "project_label": OTHER if tab.project is None else tab.project,
+            "path": None if tab.path is None else str(tab.path),
+        }
 
 
 class TabStore:
@@ -168,7 +182,15 @@ class TabStore:
         for record in index.get("closed", []):
             entry = record.get("tab", {})
             if record.get("closed", 0) >= now - CLOSED_KEPT_S and entry.get("format") == FORMAT:
-                self._closed.append(ClosedTab(_tab_named_by(entry), record["closed"], record.get("row", 0), entry))
+                self._closed.append(
+                    ClosedTab(
+                        _tab_named_by(entry),
+                        record["closed"],
+                        record.get("row", 0),
+                        FileSignature.stored(entry.get("file")),
+                        entry,
+                    )
+                )
 
         viewer = self.viewer
         with viewer.scene_lock:
@@ -242,27 +264,53 @@ class TabStore:
         """
         if not any(version.scene.messages() for version in tab.versions):
             return
-        self._closed.append(ClosedTab(tab, self.clock(), row))
+        signature = self.viewer.files.signature(tab.path) if tab.kind == FILE else None
+        # A tab of this name closed before, then shown into afresh and closed
+        # again before the writer dropped the old record (`_prune`): the old
+        # one is gone for good.
+        self._closed = [record for record in self._closed if record.name != tab.name]
+        self._closed.append(ClosedTab(tab, self.clock(), row, signature))
         self.save()
 
     def closed_tabs(self):
         """The closed tabs still kept, most recently closed first; under the scene lock."""
+        self._prune()
         return list(reversed(self._closed))
+
+    def _prune(self):
+        """Forget the closed tabs that expired, and those whose name an open tab has; under the scene lock.
+
+        A show into a closed tab's name makes a fresh tab, and the closed one
+        is dropped then, so the two never meet (the tab-links spec,
+        2026-12-17); opening a closed file tab's file does the same. Dropped
+        here, where every reader and the writer look, rather than at each
+        place a tab is made. Their files go with the writer's next deletion.
+        """
+        horizon = self.clock() - CLOSED_KEPT_S
+        open_tabs = self.viewer.tabs
+        self._closed = [
+            record for record in self._closed if record.closed_at >= horizon and record.name not in open_tabs
+        ]
 
     def take_closed(self, name):
         """The closed tab `name` as a Tab again, and its old place in its project's row: (Tab, row), or None.
 
         Read back from disk unless the writer has not got to it yet, and
-        forgotten as a closed tab. Under the scene lock, and the caller puts
-        the tab back into `Tabs` before letting go of it: until then its
-        messages are named by no index, and a write would delete them.
+        forgotten as a closed tab. A file tab's file is watched again, as
+        after a restart (`FileTabs.mark_restored`). Under the scene lock, and the
+        caller puts the tab back into `Tabs` before letting go of it: until
+        then its messages are named by no index, and a write would delete
+        them.
         """
+        self._prune()
         record = next((record for record in reversed(self._closed) if record.name == name), None)
         if record is None:
             return None
         self._closed.remove(record)
         tab = record.tab if record.entry is None else self._tab_from_entry(record.entry)
         self.save()
+        if tab is not None and tab.kind == FILE:
+            self.viewer.files.mark_restored(tab.path, record.signature)
         return (tab, record.row) if tab is not None else None
 
     # ==========================================================================
@@ -332,9 +380,9 @@ class TabStore:
         viewer = self.viewer
         with viewer.scene_lock:
             tabs = viewer.tabs
-            # Expired closed tabs go now; their files with the next deletion.
-            horizon = self.clock() - CLOSED_KEPT_S
-            self._closed = [record for record in self._closed if record.closed_at >= horizon]
+            # Expired and superseded closed tabs go now; their files with the
+            # next deletion.
+            self._prune()
             project_tabs, cameras = tabs.remembered()
             return {
                 "tabs": [_entry(tabs.get(name), viewer.files.signature(tabs.get(name).path)) for name in tabs.names()],
@@ -343,7 +391,8 @@ class TabStore:
                 "cameras": list(cameras.items()),
                 # (record, entry): a closed tab not written yet has its entry made from its Tab now.
                 "closed": [
-                    (record, _entry(record.tab, None) if record.entry is None else record.entry) for record in self._closed
+                    (record, _entry(record.tab, record.signature) if record.entry is None else record.entry)
+                    for record in self._closed
                 ],
                 "recent": [[str(path), viewer.files.projects.get(path)] for path in viewer.recent],
             }

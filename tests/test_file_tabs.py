@@ -179,6 +179,43 @@ def test_an_unchanged_file_is_not_read_again_after_a_restart(standalone, tmp_pat
     assert second.viewer.tabs.get(file_tab_name(path)).scene is shown
 
 
+def test_a_reopened_file_tab_is_read_again_only_if_its_file_changed_while_it_was_closed(standalone, tmp_path):
+    path_a = step(tmp_path / "a.step", box("a"))
+    path_b = step(tmp_path / "b.step", box("b"))
+    r = standalone()
+    ocp_viewer.open_file(path_a, port=r.port)
+    ocp_viewer.open_file(path_b, port=r.port)
+    with r.browser() as page:
+        next_message(page)
+        for path in (path_a, path_b):
+            page.send("U:" + json.dumps({"command": "tab", "text": {"action": "close", "id": file_tab_name(path)}}))
+            r.wait(lambda viewer, path=path: file_tab_name(path) not in viewer.tabs)
+    step(path_b, box("b"), box("rib", 5))
+    # Kept on disk only, across a restart.
+    second = r.restart()
+    with second.browser() as page:
+        for path in (path_a, path_b):
+            page.send("U:" + json.dumps({"command": "tab", "text": {"action": "reopen", "id": file_tab_name(path)}}))
+            second.wait(lambda viewer, path=path: file_tab_name(path) in viewer.tabs)
+    shown_a = second.viewer.tabs.get(file_tab_name(path_a)).scene
+    second.viewer.files.look()
+    second.viewer.files.look()
+    assert second.viewer.tabs.get(file_tab_name(path_a)).scene is shown_a, "unchanged: not read again"
+    assert "rib" in second.viewer.tabs.get(file_tab_name(path_b)).scene.messages()[0]
+
+
+def test_opening_a_closed_file_tab_s_file_makes_a_fresh_tab_and_drops_the_closed_one(standalone, tmp_path):
+    path = step(tmp_path / "a.step", box("a"))
+    r = standalone()
+    ocp_viewer.open_file(path, port=r.port)
+    with r.browser(tabs=True) as page:
+        page.send("U:" + json.dumps({"command": "tab", "text": {"action": "close", "id": file_tab_name(path)}}))
+        r.wait(lambda viewer: file_tab_name(path) not in viewer.tabs)
+        ocp_viewer.open_file(path, port=r.port)
+        with r.viewer.scene_lock:
+            assert r.viewer.store.closed_tabs() == []
+
+
 @pytest.mark.parametrize("suffix", [".stl", ".glb"])
 def test_mesh_files_open_too(standalone, tmp_path, suffix):
     r = standalone()

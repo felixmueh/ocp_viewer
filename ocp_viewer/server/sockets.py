@@ -186,6 +186,46 @@ def screen_backend(viewer):
     return tab.version.backend_model() if tab is not None else None
 
 
+def reopen(viewer, name=None):
+    """Bring the closed tab `name` back, the most recently closed with None, and put it on screen; whether it did.
+
+    It goes back to its place in its project's row (`Tabs.insert`) with all
+    its versions and the version it had on screen, unpinned (closing dropped
+    its pin). False when no such tab is kept: it was never closed, it expired
+    (tab_store.py), or a show made a fresh tab of its name since. A tab that
+    is open is not this function's: select it.
+    """
+    with viewer.scene_lock:
+        store = viewer.store
+        if name is None:
+            closed = store.closed_tabs()
+            if not closed:
+                return False
+            name = closed[0].name
+        if name in viewer.tabs:
+            return False
+        taken = store.take_closed(name)
+        if taken is None:
+            return False
+        tab, row = taken
+        viewer.tabs.insert(tab, row)
+        _select(viewer, name)
+        return True
+
+
+def _select(viewer, name):
+    """Put the open tab `name` on screen as a click in the strip does, and tell the page; under the scene lock.
+
+    A tab just reopened is never the one on screen, so selecting it always
+    changes the screen, and the save keeps its place in the strip too.
+    """
+    changed, camera = viewer.tabs.select(name, page_camera(viewer))
+    if changed:
+        show_active(viewer, camera)
+        viewer.store.save()
+    send_tabs(viewer)
+
+
 def page_camera(viewer):
     """The page's camera now, from its status reports (it reports the camera on every render), or None."""
     camera = {key: viewer.status[key] for key in CAMERA_KEYS if key in viewer.status}
@@ -356,7 +396,8 @@ def _tab(viewer, request):
     or `{"action": "pin", "id": name}`, a shift-click that pins the tab at its version on screen into the
     comparison or unpins it, or `{"action": "compare", "mode": mode}`, compare on in a mode (`compare.MODES`)
     or off with None, or `{"action": "swap"}`, A and B swapped in the mode on screen, or
-    `{"action": "split", "position": share}`, where Felix left split's divider (0 to 1 from the left).
+    `{"action": "split", "position": share}`, where Felix left split's divider (0 to 1 from the left),
+    or `{"action": "reopen", "id": name}`, a closed tab brought back, the most recently closed without an id.
 
     A project in the strip's top row is selected by its tab: the strip sends
     the id the `tabs` message gave the project.
@@ -364,6 +405,11 @@ def _tab(viewer, request):
     action = request.get("action") if isinstance(request, dict) else None
     if action == "open":
         viewer.files.open_in_background(str(request.get("path", "")))
+        return
+    if action == "reopen":
+        # The menu names the tab; the `u` key leaves it to the server.
+        name = request.get("id")
+        reopen(viewer, name if isinstance(name, str) else None)
         return
     index = request.get("index")
     if action in ("version", "move", "move_project") and not isinstance(index, int):
@@ -384,9 +430,10 @@ def _tab(viewer, request):
             row = viewer.tabs.row_index(name)
             changed, camera = viewer.tabs.close(name)
             if tab is not None:
-                viewer.files.closed(tab)
-                # On disk from now on, and in memory no more (tab_store.py).
+                # On disk from now on, and in memory no more (tab_store.py);
+                # before the file tabs forget its file's signature, which it keeps.
                 viewer.store.keep_closed(tab, row)
+                viewer.files.closed(tab)
             if pinned and not changed:
                 # A pinned tab off screen took its pin with it.
                 _follow_compare(viewer)

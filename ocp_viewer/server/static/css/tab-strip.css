@@ -217,6 +217,15 @@
     border-top: 1px solid var(--ocp-tab-border, #c8c8c8);
 }
 
+.ocp-tab-menu-heading {
+    display: flex;
+    justify-content: space-between;
+    margin-top: 6px;
+    padding: 3px 4px 0;
+    border-top: 1px solid var(--ocp-tab-border, #c8c8c8);
+    opacity: 0.6;
+}
+
 .ocp-tab-recent-item {
     display: flex;
     gap: 8px;

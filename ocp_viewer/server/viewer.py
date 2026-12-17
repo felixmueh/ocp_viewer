@@ -33,6 +33,9 @@ from .settings import resolve
 from .tab_store import TabStore
 from .tabs import Tabs
 
+# The closed tabs the page's `+` menu offers to reopen, most recent first.
+RECENTLY_CLOSED = 10
+
 
 class Viewer:
     """The state one running viewer has."""
@@ -123,6 +126,8 @@ class Viewer:
         recent = [(path, self.files.projects.get(path)) for path in self.recent]
         message = self.tabs.describe(self.title, recent, notice)
         message["compare"] = self.compare.describe(self.tabs)
+        # Under the scene lock, as every caller sends it.
+        message["closed"] = [closed.describe() for closed in self.store.closed_tabs()[:RECENTLY_CLOSED]]
         return orjson.dumps(message).decode("utf-8")
 
     def record(self, changes):

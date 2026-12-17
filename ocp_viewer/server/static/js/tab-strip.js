@@ -30,6 +30,11 @@
  * comparison (server/compare.py, js/compare-bar.js), shift-click again to
  * unpin it. A pinned tab carries its letter (B, C, ...), and its project the
  * letters of its pinned tabs, so a pin in a project off screen still shows.
+ *
+ * A closed tab is kept by the server (server/tab_store.py): the `+` menu lists
+ * the last ten under "Recently closed", and `u` reopens the most recent one
+ * (free in the viewer's keymap and the compare keys). The server puts it back
+ * at its place in its project's row and on screen.
  */
 
 /**
@@ -43,6 +48,8 @@ export function createTabStrip({ element, send, onResize }) {
     let menu = null;
     // The tab on screen, as the last `tabs` message described it, for the keys.
     let activeTab = null;
+    // The closed tabs the server keeps, most recent first, for `u`.
+    let closedTabs = [];
 
     function act(action, fields) {
         send({ command: "tab", text: { action, ...fields } });
@@ -215,13 +222,31 @@ export function createTabStrip({ element, send, onResize }) {
         }
     }
 
+    /**
+     * Whether a key goes to a field being typed in, not to the strip's keys.
+     * A button keeps the keys: a click on a toolbar button (an
+     * `<input type="button">`) leaves the focus on it, and the next key is
+     * still a shortcut (three-cad-viewer's isTextEntry, as compare-bar.js).
+     */
+    function typing(event) {
+        const target = event.target;
+        if (target instanceof HTMLInputElement && target.type !== "button" && target.type !== "checkbox") return true;
+        return target instanceof HTMLElement && target.closest("textarea, select, [contenteditable]") !== null;
+    }
+
     document.addEventListener("keydown", (event) => {
-        if (event.key !== "[" && event.key !== "]") return;
-        if (event.ctrlKey || event.metaKey || event.altKey) return;
-        if (event.target instanceof HTMLElement && event.target.closest("input, textarea, [contenteditable]")) return;
-        if (activeTab === null || activeTab.versions.length < 2) return;
-        event.preventDefault();
-        stepVersion(activeTab, event.key === "[" ? -1 : 1);
+        if (event.ctrlKey || event.metaKey || event.altKey || typing(event)) return;
+        if (event.key === "[" || event.key === "]") {
+            if (activeTab === null || activeTab.versions.length < 2) return;
+            event.preventDefault();
+            stepVersion(activeTab, event.key === "[" ? -1 : 1);
+        } else if (event.key === "u") {
+            if (closedTabs.length === 0) return;
+            event.preventDefault();
+            // The server takes the most recently closed, which may have
+            // changed since the last `tabs` message.
+            act("reopen", {});
+        }
     });
 
     function recentItem(entry) {
@@ -237,8 +262,24 @@ export function createTabStrip({ element, send, onResize }) {
         return item;
     }
 
-    /** `recent`: [{path, project}], most recent first; `project`: the id of the project on screen. */
-    function openMenu(anchor, recent, project) {
+    function closedItem(entry) {
+        const tooltip = entry.path ?? `${entry.project_label}: ${entry.label}`;
+        const item = button("ocp-tab-recent-item", entry.label, tooltip, () => {
+            act("reopen", { id: entry.id });
+            closeMenu();
+        });
+        const where = document.createElement("span");
+        where.className = "ocp-tab-recent-dir";
+        where.textContent = entry.project_label;
+        item.append(where);
+        return item;
+    }
+
+    /**
+     * `recent`: [{path, project}], most recent first; `project`: the id of the
+     * project on screen; `closed`: the `tabs` message's closed tabs.
+     */
+    function openMenu(anchor, recent, project, closed) {
         closeMenu();
         menu = document.createElement("div");
         menu.className = "ocp-tab-menu";
@@ -271,6 +312,18 @@ export function createTabStrip({ element, send, onResize }) {
             list.append(...others.map(recentItem));
             menu.append(list);
         }
+        if (closed.length > 0) {
+            const heading = div("ocp-tab-menu-heading");
+            heading.textContent = "Recently closed";
+            const key = document.createElement("span");
+            key.className = "ocp-tab-menu-key";
+            key.textContent = "u";
+            key.title = "u reopens the most recently closed tab";
+            heading.append(key);
+            const list = div("ocp-tab-recent ocp-tab-closed");
+            list.append(...closed.map(closedItem));
+            menu.append(heading, list);
+        }
         menu.addEventListener("click", (event) => event.stopPropagation());
         menu.addEventListener("keydown", (event) => {
             if (event.key === "Escape") closeMenu();
@@ -288,6 +341,7 @@ export function createTabStrip({ element, send, onResize }) {
     function handle(message) {
         element.replaceChildren();
         activeTab = message.tabs.find((tab) => tab.id === message.active) ?? null;
+        closedTabs = message.closed ?? [];
         const projects = message.projects ?? [];
         const current = projects.find((project) => project.active) ?? null;
 
@@ -356,7 +410,9 @@ export function createTabStrip({ element, send, onResize }) {
         const recent = message.recent ?? [];
         const project = current === null ? null : current.id;
         tabRow.append(
-            button("ocp-tab-add", "+", "Open a 3D file", (event) => openMenu(event.currentTarget, recent, project))
+            button("ocp-tab-add", "+", "Open a 3D file, or reopen a closed tab", (event) =>
+                openMenu(event.currentTarget, recent, project, closedTabs)
+            )
         );
         element.append(tabRow);
         document.title = message.title;

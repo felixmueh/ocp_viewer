@@ -367,6 +367,25 @@ class Tabs:
             self._tabs[name] = tab
         return tab
 
+    def insert(self, tab, row):
+        """Put `tab`, a closed tab reopened, back at the place `row` in its project's row (past the end is the end).
+
+        Its project's row may have changed since it closed; the place is
+        counted among the tabs there now. A project that has gone from the
+        strip comes back at the end, as a new project does (`add`).
+        """
+        names = list(self._tabs)
+        row_names = [n for n, t in self._tabs.items() if t.project == tab.project]
+        if row < len(row_names):
+            position = names.index(row_names[max(row, 0)])
+        elif row_names:
+            position = names.index(row_names[-1]) + 1
+        else:
+            position = len(names)
+        names.insert(position, tab.name)
+        self._tabs[tab.name] = tab
+        self._reorder(names)
+
     # -- pins ------------------------------------------------------------------
 
     def toggle_pin(self, name):
