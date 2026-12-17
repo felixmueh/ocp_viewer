@@ -456,3 +456,13 @@ def test_tiny_moves_are_shown_larger_in_the_animation_and_their_labels_say_so(st
         attached = {label["text"]: label.get("group") for label in diff["data"]["shapes"]["annotations"]["labels"]}
         assert attached["Δx +0.10"] == "/diff/nudged/moved"
         assert attached["Δy +20.00"] == "/diff/pushed/moved"
+
+
+def test_a_move_too_small_to_print_still_has_a_label():
+    """A move under the label's rounding (0.005 mm, 0.05°) says how small it is rather than nothing."""
+    from ocp_viewer.server.diff import Motion, delta_text
+
+    tiny = Motion(centre=(0.0, 0.0, 0.0), shift=(0.001, 0.0, 0.0), axis=(0.0, 0.0, 1.0), angle=0.0)
+    assert delta_text(tiny) == "moved under 0.005 mm and 0.05°"
+    turned = Motion(centre=(0.0, 0.0, 0.0), shift=(0.0, 0.0, 0.0), axis=(0.0, 0.0, 1.0), angle=0.01)
+    assert delta_text(turned) == "moved under 0.005 mm and 0.05°"

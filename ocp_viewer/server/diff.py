@@ -416,7 +416,8 @@ def _inverse_placement(placement):
 def delta_text(motion):
     """A move's label: `Δz −1.00`, `Δx +2.00 Δz −1.00`, `turned 15° about Z`, or both, joined by a comma.
 
-    Shifts under 0.005 mm and turns under 0.05° are left out, as rounding.
+    Shifts under 0.005 mm and turns under 0.05° are left out, as rounding; a
+    move made only of such says so, so that no moved part goes unlabelled.
     A turn about a main axis is signed, the right-hand way round that axis.
     """
 
@@ -438,7 +439,7 @@ def delta_text(motion):
         else:
             degrees = f"{angle:.1f}".rstrip("0").rstrip(".")
             parts.append(f"turned {degrees}\u00b0 about ({axis[0]:.2f}, {axis[1]:.2f}, {axis[2]:.2f})")
-    return ", ".join(parts)
+    return ", ".join(parts) or "moved under 0.005 mm and 0.05\u00b0"
 
 
 def _diagonal(box):
