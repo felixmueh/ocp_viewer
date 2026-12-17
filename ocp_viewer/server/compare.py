@@ -80,6 +80,7 @@ import copy
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
+from typing import NamedTuple
 
 import orjson
 
@@ -119,12 +120,24 @@ class Mode:
     every_side: bool = False
     # What its colours mean, for the toolbar, from A's and B's letters and
     # whether they are swapped: [{"color", "style": "fill" | "line",
-    # "text"}]. None for a mode whose colours are the versions' own.
+    # "text"}]. None for a mode whose colours are the versions' own, and
+    # for the diff, whose legend depends on what it found (`diff.legend`).
     legend: Callable[[str, str, bool], list] | None = None
 
     @property
     def from_breps(self):
         return self.compose is None
+
+
+class DrawnDiff(NamedTuple):
+    """The diff as it is drawn for one look (`Comparison._drawn_diff`)."""
+
+    # The model message the page draws.
+    scene: Scene
+    # The measure tools' model for it.
+    measured: dict
+    # The moves the page animates (`diff.DiffResult.drawn`).
+    moves: list
 
 
 SIDE = "side"
@@ -153,7 +166,7 @@ MODES = {
             {"color": OVERLAY_EDGE_COLOR, "style": "line", "text": f"edges of {a if swapped else b}"}
         ],
     ),
-    DIFF: Mode(keeps_camera=True, swap=Swap.IN_SCENE, legend=diff_legend),
+    DIFF: Mode(keeps_camera=True, swap=Swap.IN_SCENE),
 }
 
 NO_BASELINE = "no baseline: shift-click a tab"
@@ -329,23 +342,28 @@ class Comparison:
             "moves": self._moves(tabs, lineup),
         }
 
+    def _comparing(self, tabs, lineup):
+        """Whether the mode on screen draws A against B now; else A is drawn alone and the toolbar says why."""
+        return self.mode is not None and lineup is not None and lineup.b is not None and self.why_not(tabs)[self.mode] is None
+
     def _moves(self, tabs, lineup):
-        if self.mode is None or not MODES[self.mode].from_breps or lineup is None or lineup.b is None:
-            return []
-        if self.why_not(tabs)[self.mode] is not None:
+        if not self._comparing(tabs, lineup) or not MODES[self.mode].from_breps:
             return []
         drawn = self._drawn_diff(lineup)
-        return [] if drawn is None else drawn[2]
+        return [] if drawn is None else drawn.moves
 
     def _legend(self, tabs, lineup):
         """What the colours on screen mean, while the mode on screen draws its own (`Mode.legend`)."""
-        if self.mode is None or lineup is None or lineup.b is None or self.why_not(tabs)[self.mode] is not None:
+        if not self._comparing(tabs, lineup):
             return []
         mode = MODES[self.mode]
-        if mode.legend is None or (mode.from_breps and self._diffs.get(self._diff_key(lineup)) is None):
-            # No colours of its own; or A is on screen while its diff is computed.
-            return []
-        return mode.legend(lineup.a.letter, lineup.b.letter, self.swapped)
+        if mode.from_breps:
+            drawn = self._drawn_diff(lineup)
+            # A is on screen, in its own colours, while its diff is computed.
+            if drawn is None:
+                return []
+            return diff_legend(lineup.a.letter, lineup.b.letter, self.swapped, moved=bool(drawn.moves))
+        return [] if mode.legend is None else mode.legend(lineup.a.letter, lineup.b.letter, self.swapped)
 
     def stop(self):
         """End the diff's worker process, for a server that stops."""
@@ -442,7 +460,7 @@ class Comparison:
             return lineup.a.version.scene
         if MODES[self.mode].from_breps:
             drawn = self._drawn_diff(lineup, ready)
-            return lineup.a.version.scene if drawn is None else drawn[0]
+            return lineup.a.version.scene if drawn is None else drawn.scene
         return self._composed(tabs, lineup)[0]
 
     def backend(self, tabs):
@@ -464,7 +482,7 @@ class Comparison:
             return None
         if MODES[self.mode].from_breps:
             drawn = self._drawn_diff(lineup)
-            return None if drawn is None else drawn[1]
+            return None if drawn is None else drawn.measured
         parts = []
         for version, path, offset in self._composed(tabs, lineup)[1]:
             model = version.backend_model()
@@ -527,7 +545,7 @@ class Comparison:
         return None if result is None else result.error
 
     def _drawn_diff(self, lineup, ready=None):
-        """The diff of A and B as drawn now, (Scene, measure model, moves), if it is computed; else None.
+        """The diff of A and B as drawn now (`DrawnDiff`), if it is computed; else None.
 
         With `ready`, a diff that is neither computed nor being computed is
         started (`scene`).
@@ -559,7 +577,7 @@ class Comparison:
             message = {"type": "data", "data": data, "config": config, "count": len(data["shapes"]["parts"])}
             scene = Scene()
             scene.take_data(orjson.dumps(message).decode("utf-8"), message)
-            drawn = (scene, measured, moves)
+            drawn = DrawnDiff(scene, measured, moves)
             _keep(self._drawn_diffs, look, drawn)
         return drawn
 

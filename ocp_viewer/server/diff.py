@@ -105,12 +105,12 @@ LABEL_MERGE = 0.05
 # The animation shows a tiny move larger, so that it can be seen (spec,
 # "Animate moves"): a shift under this share of the diff's diagonal, with a
 # turn under `TINY_TURN` degrees, is shown up to `EXAGGERATION` times, but
-# not past `SHOWN_SHIFT` of the diagonal or `SHOWN_TURN` degrees.
+# not past `SHOWN_SHIFT` of the diagonal, so 5 to 10 times. A turn needs no
+# cap of its own: under 2°, ten times is still under 20°.
 TINY_SHIFT = 0.01
 TINY_TURN = 2.0
 EXAGGERATION = 10.0
 SHOWN_SHIFT = 0.05
-SHOWN_TURN = 30.0
 
 # A placement that leaves a shape where it is, as [translation, quaternion].
 IDENTITY = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]]
@@ -141,7 +141,8 @@ class DiffResult:
         is at the place it has in the version read to, in the blue tint,
         and its place in the version read from is blue edges. Without
         `changes_shown`, a changed part is drawn grey and whole, as an
-        identical one, so that only moves stand out.
+        identical one, and so is what the unpaired parts' diff reads to, so
+        that only moves stand out.
 
         The pieces are named for what they are, so a swap leaves the names:
         `A∩B`, `A−B` (only in A) and `B−A`; a part drawn whole is named by
@@ -175,10 +176,17 @@ class DiffResult:
         }
         tree = _DrawnTree(self.data, self.measured)
 
-        # The unpaired parts, one whole against one whole, at the top.
+        # The unpaired parts, one whole against one whole, at the top. With
+        # shape changes hidden, the version read to's whole is grey: what
+        # both have and what only it has.
+        to_only = FIRST_ONLY if to_first else SECOND_ONLY
         for role in PIECES:
-            if role in tree.source:
+            if role not in tree.source:
+                continue
+            if changes_shown:
                 tree.leaf(DIFF_ROOT, *looks[role], role)
+            elif role in (BOTH, to_only):
+                tree.leaf(DIFF_ROOT, looks[role][0], COMMON_COLOR, COMMON_ALPHA, role)
 
         moves = []
         labels = []
@@ -287,15 +295,21 @@ class _DrawnTree:
         measured_group["parts"].append({**measured, "id": node["id"], "loc": _compose(world, measured["loc"])})
 
 
-def legend(a_letter, b_letter, swapped):
-    """The toolbar's legend for the diff as `DiffResult.drawn` colours it: [{"color", "style", "text"}]."""
+def legend(a_letter, b_letter, swapped, moved):
+    """The toolbar's legend for the diff as `DiffResult.drawn` colours it: [{"color", "style", "text"}].
+
+    "moved" only when the diff has `moved` parts, so that the legend does
+    not name a colour that is nowhere on screen.
+    """
     read_to, read_from = (b_letter, a_letter) if swapped else (a_letter, b_letter)
-    return [
+    entries = [
         {"color": ADDED_COLOR, "style": "fill", "text": f"only in {read_to}"},
         {"color": REMOVED_COLOR, "style": "fill", "text": f"only in {read_from}"},
         {"color": COMMON_COLOR, "style": "fill", "text": "in both"},
-        {"color": MOVED_COLOR, "style": "fill", "text": "moved"},
     ]
+    if moved:
+        entries.append({"color": MOVED_COLOR, "style": "fill", "text": "moved"})
+    return entries
 
 
 # ==============================================================================
@@ -387,12 +401,9 @@ def _shown(motion, diagonal):
     angle = motion["angle"]
     if shift >= TINY_SHIFT * diagonal or angle >= TINY_TURN:
         return 1.0
-    factor = EXAGGERATION
-    if shift > 0:
-        factor = min(factor, SHOWN_SHIFT * diagonal / shift)
-    if angle > 0:
-        factor = min(factor, SHOWN_TURN / angle)
-    return max(1.0, factor)
+    if shift == 0:
+        return EXAGGERATION
+    return min(EXAGGERATION, SHOWN_SHIFT * diagonal / shift)
 
 
 def _merged_labels(labels, diagonal):

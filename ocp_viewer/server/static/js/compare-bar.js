@@ -33,7 +33,7 @@
  * no scrubbing (Felix). The server keeps whether it is on (`compare.animate`)
  * and turns it off on leaving the diff; the page moves the groups of the diff
  * it has (`movesOf`, three-cad-viewer `Viewer.startMoves`). Greyed while the
- * diff has no moved parts.
+ * diff is computed or has no moved parts; on, it can always be turned off.
  *
  * A mode the server computes in the background (the diff) is in
  * `compare.busy` meanwhile, and its button spins; the others stay usable.
@@ -57,7 +57,7 @@ const SWAP_KEY = "q";
 const CHANGES_KEY = "c";
 const ANIMATE_KEY = "m";
 // The mode the shape changes and animate switches work in.
-const CHANGES_MODE = "diff";
+const DIFF_MODE = "diff";
 
 /**
  * What the renderer splits while split is on screen, for three-cad-viewer's
@@ -81,13 +81,14 @@ export function splitOf(compare) {
  * The moves the renderer loops while the diff's moves are animated, for
  * three-cad-viewer's `Viewer.startMoves`; null otherwise. The server sends each
  * move in the direction the diff reads (swap included) as its group's turn
- * about its centre at the place it comes from, then a shift, which is the
- * renderer's `GroupMove` as it is. A tiny move is shown `shown` times larger
- * (server/diff.py `_shown`): its turn and shift scaled, and its label says so
- * while it plays; at rest every part is at its true place.
+ * about its centre at the place it comes from, then a shift: the same move as
+ * the renderer's `GroupMove`, which names two of its fields otherwise
+ * (`centre` is its `center`, `shift` its `offset`). A tiny move is shown
+ * `shown` times larger (server/diff.py `_shown`): its turn and shift scaled,
+ * and its label says so while it plays; at rest every part is at its true place.
  */
 export function movesOf(compare) {
-    if (!compare?.animate || compare.mode !== CHANGES_MODE || compare.moves.length === 0) return null;
+    if (!compare?.animate || compare.mode !== DIFF_MODE || compare.moves.length === 0) return null;
     return compare.moves.map(({ path, centre, shift, axis, angle, shown }) => ({
         path,
         center: centre,
@@ -129,20 +130,27 @@ export function createCompareBar({ element, send, setButton }) {
         if (swaps()) send({ command: "tab", text: { action: "swap" } });
     }
 
-    /** Whether the shape changes switch works now: in the diff, while it can be drawn. */
-    function changesSwitch() {
-        return compare !== null && compare.mode === CHANGES_MODE && compare.modes[CHANGES_MODE] === null;
+    /** Whether the diff is on screen and can be drawn, which the shape changes switch works in. */
+    function inDiff() {
+        return compare !== null && compare.mode === DIFF_MODE && compare.modes[DIFF_MODE] === null;
     }
 
     /** Ask for the state the switch shows not to be, so that two pages pressing at once agree. */
     function toggleChanges() {
-        if (changesSwitch()) send({ command: "tab", text: { action: "changes", shown: !compare.changes } });
+        if (inDiff()) send({ command: "tab", text: { action: "changes", shown: !compare.changes } });
     }
 
-    /** Why the animate switch is greyed now; null while it works (on, it stays usable to turn it off). */
+    /**
+     * Why the animate switch is greyed now; null while it works. On, it can
+     * always be turned off: a version step while it animates draws A, waits
+     * for the B-reps and computes the diff again, all with the switch on.
+     */
     function whyNoAnimate() {
-        if (!changesSwitch()) return "Animate moves: in the diff only";
-        if (compare.moves.length === 0 && !compare.animate) return "Animate moves: no moved parts";
+        if (compare.animate) return null;
+        if (compare.mode !== DIFF_MODE) return "Animate moves: in the diff only";
+        if (compare.busy.includes(DIFF_MODE)) return "Animate moves: diff computing";
+        if (compare.modes[DIFF_MODE] !== null) return `Animate moves: ${compare.modes[DIFF_MODE]}`;
+        if (compare.moves.length === 0) return "Animate moves: no moved parts";
         return null;
     }
 
@@ -163,6 +171,17 @@ export function createCompareBar({ element, send, setButton }) {
             event.stopPropagation();
             onClick();
         });
+        return element;
+    }
+
+    /**
+     * A switch of the diff (shape changes, animate moves): pressed while `on`,
+     * greyed with `whyNot` while that is not null, its tooltip naming its key.
+     */
+    function switchButton(text, whyNot, tooltip, key, on, onClick) {
+        const element = button("ocp-compare-mode", text, `${whyNot ?? tooltip}  ${key}`, onClick);
+        element.disabled = whyNot !== null;
+        element.classList.toggle("ocp-compare-mode-on", on && !element.disabled);
         return element;
     }
 
@@ -260,30 +279,24 @@ export function createCompareBar({ element, send, setButton }) {
             modeButton.disabled = why !== null && compare.mode !== mode;
             element.append(modeButton);
         }
-        const changesTitle = changesSwitch()
-            ? "Shape changes: red and green on changed parts; off draws them grey, so moves stand out"
-            : "Shape changes: in the diff only";
-        const changesButton = button(
-            "ocp-compare-mode",
-            "shape changes",
-            `${changesTitle}  ${CHANGES_KEY}`,
-            toggleChanges
+        element.append(
+            switchButton(
+                "shape changes",
+                inDiff() ? null : "Shape changes: in the diff only",
+                "Shape changes: red and green on changed parts; off draws them grey, so moves stand out",
+                CHANGES_KEY,
+                compare.changes,
+                toggleChanges
+            ),
+            switchButton(
+                "animate moves",
+                whyNoAnimate(),
+                "Animate moves: moved parts glide from their old place to their new one and back",
+                ANIMATE_KEY,
+                compare.animate,
+                toggleAnimate
+            )
         );
-        changesButton.disabled = !changesSwitch();
-        changesButton.classList.toggle("ocp-compare-mode-on", compare.changes && !changesButton.disabled);
-        element.append(changesButton);
-        const whyNot = whyNoAnimate();
-        const animateTitle =
-            whyNot ?? "Animate moves: moved parts glide from their old place to their new one and back";
-        const animateButton = button(
-            "ocp-compare-mode",
-            "animate moves",
-            `${animateTitle}  ${ANIMATE_KEY}`,
-            toggleAnimate
-        );
-        animateButton.disabled = whyNot !== null;
-        animateButton.classList.toggle("ocp-compare-mode-on", compare.animate && !animateButton.disabled);
-        element.append(animateButton);
         const swapButton = button("ocp-compare-swap", "\u21c4", `Swap A and B  ${SWAP_KEY}`, swap);
         swapButton.disabled = !swaps() || reason !== null;
         swapButton.classList.toggle("ocp-compare-mode-on", compare.swapped && !swapButton.disabled);

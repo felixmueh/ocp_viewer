@@ -256,6 +256,27 @@ def test_unpaired_parts_are_diffed_whole_against_whole(standalone):
         assert bounds(top["A∩B"][1]) == ((15.0, -5.0, -5.0), (25.0, 5.0, 5.0))
 
 
+def test_hiding_shape_changes_greys_the_unpaired_parts_too(standalone):
+    """A renamed part that changed is in the whole-against-whole diff; hidden, its changes are grey too."""
+    r = standalone()
+    with r.browser() as page:
+        stay = bd.Pos(-20, 0, 0) * bd.Box(10, 10, 10)
+        show(r, bd.Compound(children=[labelled(stay, "stay"), labelled(bd.Pos(20, 0, 0) * bd.Box(10, 10, 10), "old")]))
+        grown = bd.Pos(20, 0, 2) * bd.Box(10, 10, 14)
+        show(r, bd.Compound(children=[labelled(stay, "stay"), labelled(grown, "new")]), new_version=True)
+        next_scene(page), next_scene(page)
+        b_reps_arrived(r)
+        tab_action(page, "compare", mode="diff")
+        top = under(leaves(next_scene(page, timeout=DIFF_TIMEOUT)), "/diff")
+        assert look(top["A−B"]) == (GREEN, 1.0), "shown: the part grew in A"
+
+        tab_action(page, "changes", shown=False)
+        top = under(leaves(next_scene(page, timeout=1)), "/diff")
+        assert {look(leaf) for leaf in top.values()} == {(GREY, 0.18)}, "no red, no green"
+        drawn = np.concatenate([leaf[1] for leaf in top.values()])
+        assert bounds(drawn) == ((15.0, -5.0, -5.0), (25.0, 5.0, 9.0)), "A's part, whole"
+
+
 def test_one_part_each_side_pairs_whatever_its_name(standalone):
     r = standalone()
     with r.browser() as page:

@@ -142,8 +142,7 @@ def test_diff_paints_what_only_a_has_green_what_only_b_has_red_and_both_grey(sta
             {"color": "#26b340", "style": "fill", "text": "only in A"},
             {"color": "#d9261f", "style": "fill", "text": "only in B"},
             {"color": "#9e9e9e", "style": "fill", "text": "in both"},
-            {"color": "#1f6fff", "style": "fill", "text": "moved"},
-        ]
+        ], 'nothing moved: no "moved" in the legend'
 
 
 def held_back(monkeypatch, r, shape, **kwargs):
@@ -330,7 +329,6 @@ def test_swap_reads_the_diff_the_other_way_without_computing_it_again(standalone
             ("#26b340", "only in B"),
             ("#d9261f", "only in A"),
             ("#9e9e9e", "in both"),
-            ("#1f6fff", "moved"),
         ]
 
         tab_action(page, "swap")
