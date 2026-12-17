@@ -37,6 +37,8 @@ from websockets.exceptions import ConnectionClosed
 from .compare import MODES
 from .scene import CAMERA_KEYS, KEEP
 from .screenshot import save_png_data_url
+from .tab_store import CLOSED_KEPT_DAYS
+from .tabs import BY_PAGE
 
 # The first byte of every message. `MessageType` is the shared vocabulary; this
 # is how it is spelled on this wire.
@@ -224,6 +226,28 @@ def _select(viewer, name):
         show_active(viewer, camera)
         viewer.store.save()
     send_tabs(viewer)
+
+
+def go_to(viewer, name, path=None):
+    """Put the tab `name` on screen, open or closed, for a tab link (pages.py, `/go`); None, or why not.
+
+    An open tab is selected as the strip selects it, a closed one reopened
+    (`reopen`). A file tab that is neither is opened from `path`, its file,
+    as the page opens one (`FileTabs.open`, `BY_PAGE`: on screen whatever its
+    project), which reads the file before this returns. A shown tab that is
+    neither is gone: expired, or never shown.
+    """
+    with viewer.scene_lock:
+        if name in viewer.tabs:
+            _select(viewer, name)
+            return None
+        if reopen(viewer, name):
+            return None
+    if path is None:
+        return f"this viewer does not keep it: it was closed more than {CLOSED_KEPT_DAYS} days ago, or never shown"
+    # Outside the scene lock: the file is shown through `show()` into this
+    # server, on other connections, which take it.
+    return viewer.files.open(path, by=BY_PAGE)
 
 
 def page_camera(viewer):

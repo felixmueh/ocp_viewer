@@ -179,12 +179,27 @@ limitations under the License.
                     pageViewer?.setCompareButton(compareButton);
                 }
             });
+            // A tab link's query (`?project=…&tab=…`, `?file=…`): the server
+            // put its tab on screen before serving this page (pages.py), and
+            // says here what it could not show, which the strip shows with
+            // its first message. The query leaves the address, so a reload
+            // does not go back to that tab.
+            let linkNotice = $link_notice;
+            const address = new URL(location.href);
+            if (["project", "tab", "file"].some((key) => address.searchParams.has(key))) {
+                for (const key of ["project", "tab", "file"]) address.searchParams.delete(key);
+                history.replaceState(null, "", address);
+            }
             // Every message from the server arrives as a window message, and
             // the core parses each; a model is large, so the strip looks at
             // the start of the text before parsing its own.
             window.addEventListener("message", (event) => {
                 if (typeof event.data === "string" && event.data.startsWith('{"type":"tabs"')) {
                     const message = JSON.parse(event.data);
+                    if (linkNotice !== null) {
+                        message.notice ??= linkNotice;
+                        linkNotice = null;
+                    }
                     tabStrip.handle(message);
                     compareBar.handle(message.compare);
                     // The renderer finds the split's groups in whatever
