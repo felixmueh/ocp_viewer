@@ -116,6 +116,20 @@ class Scene:
             self._ui[key] = value
         return True
 
+    def stored(self):
+        """What the scene is made of, for keeping it on disk (tab_store.py): (model or clear, has_model, ui, animation).
+
+        The messages as kept, the `ui` config as a copy.
+        """
+        return self._base, self._has_model, dict(self._ui), self._animation
+
+    @classmethod
+    def restored(cls, base, has_model, ui, animation):
+        """The scene `stored` described, back from disk."""
+        scene = cls()
+        scene._base, scene._has_model, scene._ui, scene._animation = base, has_model, dict(ui), animation
+        return scene
+
     def model(self):
         """The model message decoded, or None while the scene is cleared or empty.
 

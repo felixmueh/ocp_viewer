@@ -131,28 +131,52 @@ def test_a_file_that_goes_away_keeps_its_scene_and_says_so(standalone, tmp_path)
     assert "back" in tab.scene.messages()[0]
 
 
-def test_open_file_tabs_and_recent_files_come_back_after_a_restart(standalone, tmp_path, state_dir):
+def test_open_file_tabs_and_recent_files_come_back_after_a_restart(standalone, tmp_path):
     path_a = step(tmp_path / "a.step", box("a"))
     path_b = step(tmp_path / "b.step", box("b"))
-    first = standalone(port=0)
+    first = standalone()
     ocp_viewer.open_file(path_a, port=first.port)
     ocp_viewer.open_file(path_b, port=first.port)
     with first.browser() as page:
         assert "b" in part_names(next_message(page)), "the tab on screen, sent on registering"
         page.send("U:" + json.dumps({"command": "tab", "text": {"action": "close", "id": file_tab_name(path_a)}}))
         nothing_arrives(page)
-    saved = json.loads((state_dir / f"tabs-{first.port}.json").read_text())
-    assert saved == {"open": [str(path_b)], "recent": [str(path_b), str(path_a)]}
 
-    # A restarted viewer is on the same port as before; this one is on
-    # another, so it is handed the first one's state under its own port.
-    second = standalone()
-    (state_dir / f"tabs-{second.port}.json").write_text(json.dumps(saved))
-    second.viewer.files.start()
-    second.wait(lambda v: file_tab_name(path_b) in v.tabs and v.tabs.get(file_tab_name(path_b)).scene.messages(), 30)
+    second = first.restart()
     assert second.viewer.tabs.names() == [file_tab_name(path_b)]
+    assert "b" in second.viewer.tabs.get(file_tab_name(path_b)).scene.messages()[0], "back at once, not read again"
     assert second.viewer.recent == [path_b, path_a]
-    second.viewer.files.stop()
+    with second.browser(tabs=True) as page:
+        assert next_message(page)["recent"] == [
+            {"path": str(path_b), "project": None},
+            {"path": str(path_a), "project": None},
+        ]
+
+
+def test_a_file_that_changed_while_the_viewer_was_stopped_is_read_again(standalone, tmp_path):
+    path = step(tmp_path / "bracket.step", box("plate"))
+    first = standalone()
+    ocp_viewer.open_file(path, port=first.port)
+    first.stop()
+    step(path, box("plate"), box("rib", 5))
+
+    second = standalone(port=first.port)
+    tab = second.viewer.tabs.get(file_tab_name(path))
+    assert "rib" not in tab.scene.messages()[0], "what it showed when it stopped"
+    second.viewer.files.look()  # sees the change
+    second.viewer.files.look()  # and that it stayed: reads it
+    assert "rib" in second.viewer.tabs.get(file_tab_name(path)).scene.messages()[0]
+
+
+def test_an_unchanged_file_is_not_read_again_after_a_restart(standalone, tmp_path):
+    path = step(tmp_path / "bracket.step", box("plate"))
+    first = standalone()
+    ocp_viewer.open_file(path, port=first.port)
+    second = first.restart()
+    shown = second.viewer.tabs.get(file_tab_name(path)).scene
+    second.viewer.files.look()
+    second.viewer.files.look()
+    assert second.viewer.tabs.get(file_tab_name(path)).scene is shown
 
 
 @pytest.mark.parametrize("suffix", [".stl", ".glb"])
@@ -263,14 +287,24 @@ def test_python_opens_a_file_of_another_project_off_screen_and_the_page_on_scree
         assert "a" in part_names(next_message(page))
 
 
-def test_file_tabs_restored_at_start_are_not_marked_changed(standalone, tmp_path, state_dir):
+def test_an_older_viewer_s_open_files_are_taken_over_once_and_not_marked_changed(standalone, tmp_path, state_dir):
+    """A viewer before tabs were kept on disk kept a list of its open files and recent files per port."""
     path_a = step(tmp_path / "a.step", box("a"))
     path_b = step(tmp_path / "b.step", box("b"))
+    path_c = tmp_path / "c.step"
     r = standalone()
     state_dir.mkdir()
-    (state_dir / f"tabs-{r.port}.json").write_text(json.dumps({"open": [str(path_a), str(path_b)], "recent": []}))
+    old_state_file = state_dir / f"tabs-{r.port}.json"
+    old_state_file.write_text(json.dumps({"open": [str(path_a), str(path_b)], "recent": [str(path_c)]}))
     r.viewer.files.start()
     r.wait(lambda v: file_tab_name(path_b) in v.tabs and v.tabs.get(file_tab_name(path_b)).scene.messages(), 30)
     r.viewer.files.stop()
     assert r.viewer.tabs.active == file_tab_name(path_a)
     assert not r.viewer.tabs.get(file_tab_name(path_b)).changed
+    assert not old_state_file.exists(), "taken over once"
+
+    second = r.restart()
+    second.viewer.files.start()
+    assert second.viewer.tabs.names() == [file_tab_name(path_a), file_tab_name(path_b)]
+    assert path_c in second.viewer.recent
+    second.viewer.files.stop()

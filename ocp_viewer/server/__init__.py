@@ -32,6 +32,7 @@ import sys
 import threading
 import time
 
+from ocp_viewer_core.comms import MessageType
 from ocp_viewer_core.logo import logo
 from ocp_viewer_core.state import add_port, del_port
 from websockets.exceptions import InvalidMessage
@@ -39,7 +40,7 @@ from websockets.sync.server import serve as websocket_server
 
 from .network import is_port_in_use
 from .pages import missing_assets, respond
-from .sockets import handle
+from .sockets import handle, screen_backend
 from .viewer import Viewer
 
 __all__ = ["Viewer", "create_server", "serve"]
@@ -106,6 +107,15 @@ def create_server(params):
     # The port it is bound to, which differs from the one asked for when that
     # was 0 (any free port, as the tests ask): the file tabs show through it.
     viewer.port = server.socket.getsockname()[1]
+
+    # The tabs of the last run on this port, before any page can connect, and
+    # the measure tools on the one on screen in place of the logo.
+    viewer.store.restore()
+    model = screen_backend(viewer)
+    if model is not None:
+        viewer.backend.handle_event(model, MessageType.DATA)
+    if viewer.tabs.active_tab() is not None:
+        viewer.splash = False
     return viewer, server
 
 
@@ -151,5 +161,7 @@ def serve(params):
     server.shutdown()
     # A diff still being computed would hold up the exit until it is done.
     viewer.compare.stop()
+    # What changed last is written before the process ends.
+    viewer.store.flush()
     if viewer.browser is not None:
         viewer.browser.close()

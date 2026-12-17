@@ -19,11 +19,13 @@ being written is read when it is complete, not halfway. A reload does not put
 its tab on screen but marks it changed; a file that has gone or cannot be read
 keeps its last scene and says why in the tab strip.
 
-The open file tabs, in the strip's order, and the recent files are kept per
-port in `$XDG_STATE_HOME/ocp_viewer/tabs-<port>.json`, and opened again in that
-order when the viewer starts (`start`), so tabs Felix rearranged stay so.
-Shown tabs are not kept: they are what some script showed, and only that
-script can show them again.
+File tabs are kept on disk with every other tab, and so are the recent files
+(tab_store.py): a restarted viewer has them back as they were, without
+reading the files, and the watcher reloads a file that changed meanwhile, as
+it would have while the viewer ran (`mark_restored`). They used to be kept as a
+list of paths in `$XDG_STATE_HOME/ocp_viewer/tabs-<port>.json`, opened again
+at start; the first start that finds such a file opens its files once
+(`start`) and deletes it.
 """
 
 #
@@ -46,21 +48,21 @@ import subprocess
 import threading
 from pathlib import Path
 
+from . import tab_store
 from .sockets import page_camera, send_tabs, show_active
-from .tabs import BY_PAGE, BY_PYTHON, FILE, file_tab_name
+from .tabs import BY_PAGE, BY_PYTHON, FILE, FileSignature, file_tab_name
 
-STATE_DIR = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "ocp_viewer"
 RECENT = 20
 WATCH_S = 1.0
 
 
 def _signature(path):
-    """What tells a changed file: (mtime_ns, size), or None while there is no file."""
+    """What tells a changed file, or None while there is no file."""
     try:
         stat = path.stat()
     except OSError:
         return None
-    return (stat.st_mtime_ns, stat.st_size)
+    return FileSignature(stat.st_mtime_ns, stat.st_size)
 
 
 def git_project(path):
@@ -105,9 +107,14 @@ class FileTabs:
         # path -> its project (`git_project`), for the tab and the recent files.
         self.projects = {}
 
-    @property
-    def state_file(self):
-        return STATE_DIR / f"tabs-{self.viewer.port}.json"
+    def signature(self, path):
+        """What the file at `path` was at its last load, a FileSignature, or None; kept with its tab."""
+        return self._loaded.get(path)
+
+    def mark_restored(self, path, signature):
+        """A file tab came back from disk (tab_store.py), last loaded at `signature`: the watcher reloads it if
+        the file is not so any more."""
+        self._loaded[path] = signature
 
     # -- opening -------------------------------------------------------------
 
@@ -169,6 +176,9 @@ class FileTabs:
             if error is None:
                 self._loaded[path] = signature
                 self._seen.pop(path, None)
+                # The show saved the tab already, maybe before the signature
+                # was set, which a restart compares with the file.
+                viewer.store.save()
                 return None
             print(f"Warning: {error}")
             with viewer.scene_lock:
@@ -220,57 +230,45 @@ class FileTabs:
         with self.viewer.scene_lock:
             recent = [p for p in self.viewer.recent if p != path]
             self.viewer.recent = [path, *recent][:RECENT]
-        self.save()
+        self.viewer.store.save()
         send_tabs(self.viewer)
-
-    def save(self):
-        """Write the open file tabs, in the strip's order, and the recent files
-        to the state file."""
-        with self.viewer.scene_lock:
-            tabs = self.viewer.tabs
-            state = {
-                "open": [str(tabs.get(n).path) for n in tabs.names() if tabs.get(n).kind == FILE],
-                "recent": [str(p) for p in self.viewer.recent],
-            }
-        try:
-            self.state_file.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.state_file.with_suffix(".tmp")
-            tmp.write_text(json.dumps(state, indent=1))
-            tmp.replace(self.state_file)
-        except OSError as ex:
-            print(f"Warning: could not keep the open files in {self.state_file}: {ex}")
 
     def closed(self, tab):
         """A tab was closed in the page: forget a file tab's file."""
         if tab.kind == FILE:
             self._loaded.pop(tab.path, None)
             self._seen.pop(tab.path, None)
-            self.save()
 
     # -- starting and watching ---------------------------------------------------
 
     def start(self, restore=True):
-        """Open the files of the last run (on a thread, the server must be running), and start watching."""
-        if restore:
-            threading.Thread(target=self._restore, name="ocp-viewer-restore", daemon=True).start()
+        """Start watching, and take over an old list of open files (on a thread, the server must be running)."""
+        old_state_file = tab_store.STATE_DIR / f"tabs-{self.viewer.port}.json"
+        if restore and old_state_file.exists():
+            threading.Thread(target=self._take_over, args=(old_state_file,), name="ocp-viewer-restore", daemon=True).start()
         self._watcher = threading.Thread(target=self._watch, name="ocp-viewer-watch", daemon=True)
         self._watcher.start()
 
     def stop(self):
         self._stop.set()
 
-    def _restore(self):
+    def _take_over(self, old_state_file):
+        """Open the files an old viewer's state file lists, add its recent files, and delete it: once."""
         try:
-            state = json.loads(self.state_file.read_text())
+            state = json.loads(old_state_file.read_text())
+            old_state_file.unlink()
         except (OSError, ValueError):
             return
         recent = [Path(p) for p in state.get("recent", [])][:RECENT]
         for path in recent:
             self.project_of(path)
         with self.viewer.scene_lock:
-            self.viewer.recent = recent
+            self.viewer.recent = list(dict.fromkeys([*self.viewer.recent, *recent]))[:RECENT]
+            open_already = {self.viewer.tabs.get(n).path for n in self.viewer.tabs.names()}
         for path in state.get("open", []):
-            self._load(Path(path), opening=None)
+            if Path(path) not in open_already:
+                self._load(Path(path), opening=None)
+        self.viewer.store.save()
         send_tabs(self.viewer)
 
     def _watch(self):

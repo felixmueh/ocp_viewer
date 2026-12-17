@@ -290,6 +290,8 @@ def _model(viewer, ws, payload):
             relayed = relay and _to_browser(viewer, payload, warn=False)
         if changed or (comparing and viewer.compare.describe(viewer.tabs) != toolbar):
             _to_browser(viewer, viewer.tabs_message(), warn=False)
+        if kept or changed:
+            viewer.store.save()
     if relay and not relayed:
         _say_unrelayed(viewer, kept)
     if relayed or kept:
@@ -310,6 +312,8 @@ def _config(viewer, ws, payload):
     with viewer.scene_lock:
         relayed = _to_browser(viewer, payload, warn=False)
         kept = viewer.tabs.take_config(payload, _decode(payload))
+        if kept:
+            viewer.store.save()
     if relayed:
         viewer.log("Posted config to view")
     else:
@@ -328,6 +332,7 @@ def _backend(viewer, ws, payload):
         compared = viewer.compare.describe(viewer.tabs)
         with _redrawn_if_changed(viewer) as redraw:
             on_screen = viewer.tabs.take_backend(payload)
+        viewer.store.save()
         if redraw.sent:
             # The B-rep started or finished the diff on screen: drawn, and
             # its measure model loaded, by show_active.
@@ -376,9 +381,12 @@ def _tab(viewer, request):
         elif action == "close":
             tab = viewer.tabs.get(name)
             pinned = viewer.tabs.pin_letter(name) is not None
+            row = viewer.tabs.row_index(name)
             changed, camera = viewer.tabs.close(name)
             if tab is not None:
                 viewer.files.closed(tab)
+                # On disk from now on, and in memory no more (tab_store.py).
+                viewer.store.keep_closed(tab, row)
             if pinned and not changed:
                 # A pinned tab off screen took its pin with it.
                 _follow_compare(viewer)
@@ -414,13 +422,13 @@ def _tab(viewer, request):
             return
         if moved:
             send_tabs(viewer)
-            # The open file tabs are kept in the strip's order, which a
-            # restart restores.
-            viewer.files.save()
         if changed:
             show_active(viewer, camera)
             if action in ("select", "version"):
                 send_tabs(viewer)
+        # The order, the tab and version on screen and the projects' cameras
+        # are kept for a restart.
+        viewer.store.save()
 
 
 def _follow_compare(viewer):

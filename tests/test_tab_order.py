@@ -2,10 +2,8 @@
 
 Against the real server, in-process (see conftest.py), with the page's side
 spoken as the page speaks it. The server keeps the order, so every page and a
-reload see it; file tabs keep theirs across a restart, through the state file.
+reload see it; file tabs keep theirs across a restart (tab_store.py).
 """
-
-import json
 
 import build123d as bd
 import orjson
@@ -130,7 +128,7 @@ def test_a_page_that_opens_or_reloads_gets_the_order(standalone):
         assert row(tabs, "lamp") == [LAMP_A, LAMP_MAIN, LAMP_B]
 
 
-def test_file_tabs_keep_their_order_across_a_restart(standalone, tmp_path, state_dir, monkeypatch):
+def test_file_tabs_keep_their_order_across_a_restart(standalone, tmp_path, monkeypatch):
     # The server reads the files and shows them to itself (file_tabs.py), so
     # the canned-data stub must be off.
     monkeypatch.delenv("OCP_VIEWER_PYTEST", raising=False)
@@ -141,22 +139,13 @@ def test_file_tabs_keep_their_order_across_a_restart(standalone, tmp_path, state
         paths.append(path)
     path_a, path_b, path_c = paths
 
-    first = standalone(port=0)
+    first = standalone()
     for path in paths:
         ocp_viewer.open_file(path, port=first.port)
     with first.browser() as page:
         page.recv(timeout=10)
         tab_action(page, "move", id=file_tab_name(path_c), index=0)
         strip(page)
-    saved = json.loads((state_dir / f"tabs-{first.port}.json").read_text())
-    assert saved["open"] == [str(path_c), str(path_a), str(path_b)]
 
-    # A restarted viewer is on the same port as before; this one is on
-    # another, so it is handed the first one's state under its own port.
-    second = standalone()
-    (state_dir / f"tabs-{second.port}.json").write_text(json.dumps(saved))
-    second.viewer.files.start()
-    last = file_tab_name(path_b)
-    second.wait(lambda v: last in v.tabs and v.tabs.get(last).scene.messages(), 30)
-    second.viewer.files.stop()
+    second = first.restart()
     assert second.viewer.tabs.names() == [file_tab_name(p) for p in (path_c, path_a, path_b)]

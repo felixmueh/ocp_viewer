@@ -41,8 +41,7 @@ A tab holds versions of its model, and the page steps through them, keeping
 the camera. Decided 2026-12-13: a version is kept only when the show asks for
 it (`show(..., new_version=True)`, or the new version's name), so an agent
 re-showing while it works does not pile them up; a plain show replaces the
-newest version, and a file tab's reload is a plain show. Versions live in
-memory only, as shown tabs do. A show while Felix looks at an older version of
+newest version, and a file tab's reload is a plain show. A show while Felix looks at an older version of
 that tab puts the model on top and marks the tab changed, leaving him where he
 is. A version is addressed by its tab and its index in the tab's list, oldest
 first (`Tabs.version`): the compare feature's default baseline is "the tab's
@@ -58,6 +57,9 @@ never drops a pinned version, a pin on the newest version follows plain shows
 connection: the model message names it (`data.shapes.scene`, and
 `data.shapes.project`), and the backend model that `show()` sends right after
 it belongs to the same tab. `ui` configs and clears are for the tab on screen.
+
+The tabs, with their versions, are kept on disk and come back after a
+restart (tab_store.py, `restore`); the pins are not.
 
 Not thread-safe by itself: the server holds `Viewer.scene_lock` around every
 call, together with the relay that goes with it.
@@ -80,6 +82,7 @@ call, together with the relay that goes with it.
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NamedTuple
 
 import orjson
 
@@ -118,6 +121,18 @@ def file_tab_name(path):
 def tab_id(project, name):
     """The id of the tab `name` in `project`: the name alone for the project None, as before projects."""
     return name if project is None else f"{project}{_ID_SEPARATOR}{name}"
+
+
+class FileSignature(NamedTuple):
+    """A file tab's file as it was at a load, which tells whether it changed since (file_tabs.py)."""
+
+    mtime_ns: int
+    size: int
+
+    @classmethod
+    def stored(cls, value):
+        """The signature kept in the tab store's index (tab_store.py), a JSON list, or None for none."""
+        return None if value is None else cls(*value)
 
 
 def _shapes_value(message, key):
@@ -314,6 +329,35 @@ class Tabs:
         if tab is None or not 0 <= index < len(tab.versions):
             return None
         return tab.versions[index]
+
+    def restore(self, tabs, active, project_tabs, cameras):
+        """Take back the tabs a restart kept (tab_store.py), in the strip's order, and what the projects remembered.
+
+        `project_tabs` and `cameras` are `remembered()` as it was; what no
+        longer fits the tabs (a tab dropped since) is left out.
+        """
+        self._tabs = {tab.name: tab for tab in tabs}
+        projects = self.projects()
+        self._project_tab = {project: name for project, name in project_tabs.items() if name in self._tabs}
+        self._cameras = {project: camera for project, camera in cameras.items() if project in projects}
+        self._models = max((tab.updated for tab in tabs), default=0)
+        self.active = None
+        if active in self._tabs:
+            self.active = active
+        elif projects:
+            # The tab on screen was dropped (another format): the first project's.
+            self._put_on_screen(self.project_tab(projects[0]))
+
+    def remembered(self):
+        """What each project remembers, as copies: (project -> its tab last on screen, project -> camera)."""
+        return dict(self._project_tab), dict(self._cameras)
+
+    def row_index(self, name):
+        """The place of the tab `name` in its project's row, or None."""
+        tab = self._tabs.get(name)
+        if tab is None:
+            return None
+        return [n for n, t in self._tabs.items() if t.project == tab.project].index(name)
 
     def add(self, name, kind=SHOWN, path=None, project=None, shown_as=None):
         """The tab with the id `name`, created at the end if it is new."""

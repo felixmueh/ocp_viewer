@@ -30,6 +30,7 @@ from ocp_viewer_core.backend import ViewerBackend
 from .compare import Comparison
 from .file_tabs import FileTabs
 from .settings import resolve
+from .tab_store import TabStore
 from .tabs import Tabs
 
 
@@ -74,6 +75,8 @@ class Viewer:
         # Opens, reloads and remembers the file tabs; `start` it once the
         # server runs.
         self.files = FileTabs(self)
+        # Keeps the tabs on disk; `restore` them once the port is known.
+        self.store = TabStore(self)
 
         # The files Python asked screenshots for and the page has not answered
         # yet, one entry per request. A list, because two requests for one file
