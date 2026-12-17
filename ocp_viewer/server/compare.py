@@ -34,8 +34,11 @@ its edges only, in one colour (the leaves' `edge_color`, which three-cad-viewer
 draws over other edges, and as feature edges on a mesh, which has none).
 `diff` (boolean diff) draws what only A has green (added, A being usually
 the newest), what only B has red (removed) and what both have grey, from
-three booleans on the versions' B-reps, which take seconds and so run in a
-worker process (diff.py) while A stays on screen.
+booleans on the versions' B-reps, which take seconds and so run in a worker
+process (diff.py) while A stays on screen. It pairs the versions' parts and
+draws a part that only moved in a blue tint at A's place, B's place as blue
+edges, with a label; its shape changes switch (`Comparison.changes_shown`)
+draws changed parts grey, so that only the moves stand out.
 
 Swap exchanges A and B in the mode on screen (`Comparison.swapped`): which
 side of the split each is on, which is solid in the overlay, which way the
@@ -233,6 +236,10 @@ class Comparison:
         # left edge: the page drags it and says where it left it, and every
         # page and a reload draw it there. Kept while split stays on.
         self.divider = SPLIT_MIDDLE
+        # Whether the diff draws changed parts' red and green; without, they
+        # are grey as identical ones, so that only moves stand out. Every
+        # page draws the same; compare off forgets it.
+        self.changes_shown = True
         # The page's camera when a mode that fits the view went on, which
         # leaving it restores.
         self._camera_before = None
@@ -307,7 +314,20 @@ class Comparison:
             # now, whichever mode is on screen: the diff's button spins.
             "busy": [name for name, mode in MODES.items() if mode.from_breps] if computing else [],
             "legend": self._legend(tabs, lineup),
+            "changes": self.changes_shown,
+            # The moves the diff on screen draws, for the page to animate
+            # (`diff.DiffResult.drawn`); none in another mode, or while the
+            # diff is computed.
+            "moves": self._moves(tabs, lineup),
         }
+
+    def _moves(self, tabs, lineup):
+        if self.mode is None or not MODES[self.mode].from_breps or lineup is None or lineup.b is None:
+            return []
+        if self.why_not(tabs)[self.mode] is not None:
+            return []
+        drawn = self._drawn_diff(lineup)
+        return [] if drawn is None else drawn[2]
 
     def _legend(self, tabs, lineup):
         """What the colours on screen mean, while the mode on screen draws its own (`Mode.legend`)."""
@@ -347,6 +367,7 @@ class Comparison:
         self.mode = mode
         if mode is None:
             self.swapped = False
+            self.changes_shown = True
         if mode != SPLIT:
             self.divider = SPLIT_MIDDLE
         return camera
@@ -355,6 +376,10 @@ class Comparison:
         """Swap A and B in the mode on screen, or swap them back; nothing with compare off."""
         if self.mode is not None:
             self.swapped = not self.swapped
+
+    def show_changes(self, shown):
+        """Draw the diff's changed parts with their red and green, or grey as identical ones."""
+        self.changes_shown = bool(shown)
 
     def move_divider(self, position):
         """Put split's divider at `position`, a share of the view's width, kept within the view."""
@@ -484,7 +509,7 @@ class Comparison:
         return None if result is None else result.error
 
     def _drawn_diff(self, lineup, ready=None):
-        """The diff of A and B as drawn now, (Scene, measure model), if it is computed; else None.
+        """The diff of A and B as drawn now, (Scene, measure model, moves), if it is computed; else None.
 
         With `ready`, a diff that is neither computed nor being computed is
         started (`scene`).
@@ -498,19 +523,25 @@ class Comparison:
             return None
         if result.error is not None:
             return None
-        look = (a.version.backend, b.version.backend, a.letter, b.letter, self.swapped)
+        look = (a.version.backend, b.version.backend, a.letter, b.letter, self.swapped, self.changes_shown)
         drawn = self._drawn_diffs.get(look)
         if drawn is None:
-            data, measured = result.drawn(a.version.backend, a.letter, b.letter, self.swapped)
+            data, measured, moves = result.drawn(
+                a.version.backend, a.letter, b.letter, self.swapped, self.changes_shown
+            )
             # A's config, so the diff is drawn as A was, but keeping the
             # page's camera.
             model = a.version.scene.model() or {}
             config = {k: v for k, v in (model.get("config") or {}).items() if k not in CAMERA_KEYS}
             config["resetCamera"] = KEEP
+            # A moved part's old place is its edges only: the page applies
+            # these over the tree states it had for the same ids, as for the
+            # overlay.
+            config["states"] = _states(data["shapes"])
             message = {"type": "data", "data": data, "config": config, "count": len(data["shapes"]["parts"])}
             scene = Scene()
             scene.take_data(orjson.dumps(message).decode("utf-8"), message)
-            drawn = (scene, measured)
+            drawn = (scene, measured, moves)
             _keep(self._drawn_diffs, look, drawn)
         return drawn
 
@@ -530,8 +561,8 @@ class Comparison:
             print(f"Warning: {error}")
             kept = DiffResult(first_backend, error=error)
         else:
-            data, measured = result
-            kept = DiffResult(first_backend, data, measured)
+            data, measured, parts = result
+            kept = DiffResult(first_backend, data, measured, tuple(parts))
         _keep(self._diffs, key, kept)
 
 

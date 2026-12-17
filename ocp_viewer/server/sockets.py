@@ -421,6 +421,7 @@ def _tab(viewer, request):
     comparison or unpins it, or `{"action": "compare", "mode": mode}`, compare on in a mode (`compare.MODES`)
     or off with None, or `{"action": "swap"}`, A and B swapped in the mode on screen, or
     `{"action": "split", "position": share}`, where Felix left split's divider (0 to 1 from the left),
+    or `{"action": "changes", "shown": bool}`, the diff's shape changes drawn red and green, or grey,
     or `{"action": "reopen", "id": name}`, a closed tab brought back, the most recently closed without an id.
 
     A project in the strip's top row is selected by its tab: the strip sends
@@ -477,6 +478,17 @@ def _tab(viewer, request):
             return
         elif action == "swap":
             _swap(viewer)
+            return
+        elif action == "changes":
+            shown = request.get("shown")
+            if not isinstance(shown, bool):
+                print(f"Warning: the shape changes switch needs true or false, not {shown!r}")
+                return
+            # The page asks for the state it wants, not a toggle, so that two
+            # pages pressing at once agree.
+            with _redrawn_if_changed(viewer):
+                viewer.compare.show_changes(shown)
+            send_tabs(viewer)
             return
         elif action == "split":
             position = request.get("position")

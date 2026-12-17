@@ -22,6 +22,11 @@
  * the order they are drawn, left first (in the overlay: the solid one first; in
  * the diff: the first is the one whose own volume is green).
  *
+ * In the diff, `c` (or the "shape changes" switch) draws changed parts grey,
+ * like identical ones, so that only the moved parts, blue, stand out; and
+ * back. The server keeps it (`compare.changes`), as it keeps the divider, so
+ * every page draws the same. Moved and changed parts keep their red and green.
+ *
  * A mode the server computes in the background (the diff) is in
  * `compare.busy` meanwhile, and its button spins; the others stay usable.
  *
@@ -37,10 +42,13 @@ const MODES = [
     ["side", "side by side", "Side by side: A and the pinned versions in a row", "O"],
     ["split", "split", "Split: A and B either side of a divider you drag", "w"],
     ["overlay", "edges overlay", "Edges overlay: B's edges in blue over solid A", "o"],
-    ["diff", "diff", "Boolean diff: only in A green, only in B red, in both grey", "d"]
+    ["diff", "diff", "Boolean diff: only in A green, only in B red, in both grey, moved blue", "d"]
 ];
 
 const SWAP_KEY = "q";
+const CHANGES_KEY = "c";
+// The mode the shape changes switch works in.
+const CHANGES_MODE = "diff";
 
 /**
  * What the renderer splits while split is on screen, for three-cad-viewer's
@@ -91,6 +99,16 @@ export function createCompareBar({ element, send, setButton }) {
         if (swaps()) send({ command: "tab", text: { action: "swap" } });
     }
 
+    /** Whether the shape changes switch works now: in the diff, while it can be drawn. */
+    function changesSwitch() {
+        return compare !== null && compare.mode === CHANGES_MODE && compare.modes[CHANGES_MODE] === null;
+    }
+
+    /** Ask for the state the switch shows not to be, so that two pages pressing at once agree. */
+    function toggleChanges() {
+        if (changesSwitch()) send({ command: "tab", text: { action: "changes", shown: !compare.changes } });
+    }
+
     function button(className, text, title, onClick) {
         const element = document.createElement("button");
         element.className = className;
@@ -130,6 +148,11 @@ export function createCompareBar({ element, send, setButton }) {
         if (event.key === SWAP_KEY) {
             event.preventDefault();
             swap();
+            return;
+        }
+        if (event.key === CHANGES_KEY) {
+            event.preventDefault();
+            toggleChanges();
             return;
         }
         const entry = MODES.find(([, , , key]) => key === event.key);
@@ -187,6 +210,18 @@ export function createCompareBar({ element, send, setButton }) {
             modeButton.disabled = why !== null && compare.mode !== mode;
             element.append(modeButton);
         }
+        const changesTitle = changesSwitch()
+            ? "Shape changes: red and green on changed parts; off draws them grey, so moves stand out"
+            : "Shape changes: in the diff only";
+        const changesButton = button(
+            "ocp-compare-mode",
+            "shape changes",
+            `${changesTitle}  ${CHANGES_KEY}`,
+            toggleChanges
+        );
+        changesButton.disabled = !changesSwitch();
+        changesButton.classList.toggle("ocp-compare-mode-on", compare.changes && !changesButton.disabled);
+        element.append(changesButton);
         const swapButton = button("ocp-compare-swap", "\u21c4", `Swap A and B  ${SWAP_KEY}`, swap);
         swapButton.disabled = !swaps() || reason !== null;
         swapButton.classList.toggle("ocp-compare-mode-on", compare.swapped && !swapButton.disabled);
