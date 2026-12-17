@@ -37,8 +37,10 @@ from __future__ import annotations
 import functools
 import inspect
 import math
+import warnings
 from collections.abc import Iterable
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from typing import Any
 
 from ocp_viewer_core.show import Viewer
@@ -384,6 +386,14 @@ Tabs (ocp_viewer):
                 steps back to, and put this model on top as the newest; a string names
                 the new version. Default False: the model replaces the newest version, so
                 re-showing while working does not pile up versions. At most 10 are kept.
+
+Parts (ocp_viewer):
+    see_through: The parts that start see-through, as the viewer's right-click > "Make
+                transparent" leaves them, so the user can switch them back ("Make opaque",
+                "Show all", the toolbar's transparency button), unlike an alpha in the
+                colour. A name or a list: globs on the part's name or its tree path, whose
+                end may be given ("axis/rail"); a group's name takes its whole subtree.
+                Default: none. (`transparent=` above is the toolbar's state, for all parts.)
 """
 
 
@@ -402,6 +412,8 @@ class AnnotatingViewer(Viewer):
     # True or the new version's name: the tab keeps its scene so far as an
     # earlier version; None replaces the newest.
     _new_version: bool | str | None = None
+    # The globs of `show(see_through=)`, or None: their leaves get `see_through`.
+    _see_through: list[str] | None = None
 
     def _tessellate(self, *cad_objs, **kwargs):
         result = super()._tessellate(*cad_objs, **kwargs)
@@ -413,7 +425,44 @@ class AnnotatingViewer(Viewer):
             result[1]["project"] = self._project
         if self._new_version:
             result[1]["new_version"] = self._new_version
+        if self._see_through:
+            mark_see_through(result[1], self._see_through)
         return result
+
+
+def _names_node(node: dict, pattern: str) -> bool:
+    """Whether `pattern` names a tree node: its name, its path, or the path's end."""
+    name, path = node.get("name", ""), node.get("id", "")
+    return (
+        pattern in (name, path)
+        or fnmatchcase(name, pattern)
+        or fnmatchcase(path, pattern)
+        # "axis/rail" for "/Group/axis/rail": the root's name is show()'s, not the user's
+        or fnmatchcase(path, "*/" + pattern.lstrip("/"))
+    )
+
+
+def mark_see_through(shapes: dict, patterns: list[str]) -> None:
+    """Set `see_through` on the leaves of `shapes` that `patterns` name, or whose group they name.
+
+    A pattern that names nothing warns: an agent's typo would otherwise leave
+    the part opaque without a word.
+    """
+    used: set[str] = set()
+
+    def walk(node: dict, inherited: bool) -> None:
+        for part in node.get("parts") or []:
+            named = [p for p in patterns if _names_node(part, p)]
+            used.update(named)
+            if "parts" in part:
+                walk(part, inherited or bool(named))
+            elif inherited or named:
+                part["see_through"] = True
+
+    walk(shapes, False)
+    unused = [p for p in patterns if p not in used]
+    if unused:
+        warnings.warn(f"see_through: no part is named {', '.join(map(repr, unused))}")
 
 
 def with_annotations(viewer):
@@ -432,6 +481,7 @@ def with_annotations(viewer):
         scene=None,
         project=None,
         new_version=False,
+        see_through=None,
         **kwargs,
     ):
         if scene is not None and not (isinstance(scene, str) and scene != ""):
@@ -440,12 +490,19 @@ def with_annotations(viewer):
             raise ValueError(f"project= names a viewer tab's project and must be a non-empty string, not {project!r}")
         if not (isinstance(new_version, bool) or (isinstance(new_version, str) and new_version != "")):
             raise ValueError(f"new_version= is True, False or the version's name, not {new_version!r}")
+        if isinstance(see_through, str):
+            see_through = [see_through]
+        if see_through is not None and not (
+            isinstance(see_through, (list, tuple)) and all(isinstance(p, str) and p for p in see_through)
+        ):
+            raise ValueError(f"see_through= names parts: a name or glob, or a list of them, not {see_through!r}")
         viewer._annotations = encode_annotations(
             dims, labels, highlight, caption, scale_bar, text_scale
         )
         viewer._scene = scene
         viewer._project = project
         viewer._new_version = new_version or None
+        viewer._see_through = list(see_through) if see_through else None
         try:
             return core_show(*cad_objs, **kwargs)
         finally:
@@ -453,12 +510,13 @@ def with_annotations(viewer):
             viewer._scene = None
             viewer._project = None
             viewer._new_version = None
+            viewer._see_through = None
 
     signature = inspect.signature(core_show)
     params = list(signature.parameters.values())
     extra = [
         inspect.Parameter(name, inspect.Parameter.KEYWORD_ONLY, default=None)
-        for name in (*ANNOTATION_KEYWORDS, "scene", "project")
+        for name in (*ANNOTATION_KEYWORDS, "scene", "project", "see_through")
     ] + [inspect.Parameter("new_version", inspect.Parameter.KEYWORD_ONLY, default=False)]
     # help() and inspect read it; a function object takes any attribute
     show.__signature__ = signature.replace(  # ty: ignore[unresolved-attribute]
