@@ -321,3 +321,117 @@ def test_a_turned_part_is_found_and_labelled_with_its_turn(standalone):
         body = under(drawn, "/diff/baked turn/moved")["A∩B"][1]
         expected = keyed((-50, 0, 0), turn=15).bounding_box()
         assert bounds(body) == bounds(np.array([tuple(expected.min), tuple(expected.max)]))
+
+
+# ==============================================================================
+# Animating the moves (ticket 03)
+# ==============================================================================
+
+
+def axis_turn(axis, degrees):
+    """The unit quaternion (x, y, z, w) of a turn of `degrees` about `axis`."""
+    half = np.radians(degrees) / 2
+    return (*(np.sin(half) * np.asarray(axis, dtype=float) / np.linalg.norm(axis)), np.cos(half))
+
+
+def start_pose(move, vertices):
+    """`vertices` at the drawn place taken to where the animation starts, as the renderer's
+    `Viewer.startMoves` takes a group (three-cad-viewer `scene/moves.ts`): back by the shift,
+    then turned back by the angle about the centre."""
+    centre = np.asarray(move["centre"]) + np.asarray(move["shift"])
+    return rotated(axis_turn(move["axis"], -move["angle"]), vertices - centre) + np.asarray(move["centre"])
+
+
+def assert_moves_start_at_the_ghost(diff, moves, ghost_letter):
+    drawn = leaves(diff)
+    for move in moves:
+        part = move["path"].rsplit("/", 1)[0]
+        body = under(drawn, move["path"])["A∩B"][1]
+        ghost = under(drawn, part)[ghost_letter][1]
+        assert np.allclose(start_pose(move, body).min(0), ghost.min(0), atol=1e-3), part
+        assert np.allclose(start_pose(move, body).max(0), ghost.max(0), atol=1e-3), part
+
+
+def test_each_move_starts_at_the_old_place_and_ends_where_the_part_is_drawn(standalone):
+    """The renderer's loop goes from the drawn place (the group's rest pose) to where the move came
+    from: there the moving body covers the ghost's edges, also for turned parts, and swapped."""
+    r = standalone()
+    with r.browser() as page:
+        show(r, turned(1), project="turned")
+        show(r, turned(2), project="turned", new_version=True)
+        next_scene(page), next_scene(page)
+        b_reps_arrived(r)
+        tab_action(page, "compare", mode="diff")
+        diff = next_scene(page, timeout=DIFF_TIMEOUT)
+        moves = strip(page)["compare"]["moves"]
+        assert len(moves) == 3
+        assert_moves_start_at_the_ghost(diff, moves, "B")
+
+        tab_action(page, "swap")
+        swapped = next_scene(page, timeout=1)
+        moves = strip(page)["compare"]["moves"]
+        assert_moves_start_at_the_ghost(swapped, moves, "A")
+
+
+def test_animating_moves_is_the_servers_state_for_every_page(standalone):
+    r = standalone()
+    with r.browser() as page:
+        rig_diff(r, page)
+        assert strip(page)["compare"]["animate"] is False
+
+        tab_action(page, "animate", on=True)
+        assert strip(page)["compare"]["animate"] is True, "no new scene: the page moves what it has"
+        with r.browser() as reloaded:
+            next_scene(reloaded)
+            assert strip(reloaded)["compare"]["animate"] is True, "a reload animates too"
+
+        tab_action(page, "compare", mode="overlay")
+        next_scene(page)
+        assert strip(page)["compare"]["animate"] is False, "leaving the diff stops it"
+        tab_action(page, "animate", on=True)
+        assert strip(page)["compare"]["animate"] is False, "only in the diff"
+
+        tab_action(page, "compare", mode="diff")
+        next_scene(page, timeout=DIFF_TIMEOUT)
+        tab_action(page, "animate", on=True)
+        strip(page)
+        tab_action(page, "compare", mode=None)
+        next_scene(page)
+        assert strip(page)["compare"]["animate"] is False, "compare off stops it"
+
+
+def nudged(version):
+    """A plate that stays, a block that moves 0.1 mm along x, a bar turned 1° about Z, and a block
+    that moves 20 mm: the first two are tiny against the 100 mm plate, the last is not."""
+    first = version == 1
+    return bd.Compound(
+        children=[
+            labelled(bd.Pos(0, 0, -2) * bd.Box(100, 40, 4), "plate"),
+            labelled(bd.Pos(-30 if first else -29.9, 0, 5) * drilled(10, 10, 10, 2), "nudged"),
+            labelled(keyed() if first else bd.Rot(0, 0, 1) * keyed(), "tilted"),
+            labelled(bd.Pos(30, 0 if first else 20, 5) * drilled(8, 8, 10, 1), "pushed"),
+        ],
+        label="nudged",
+    )
+
+
+def test_tiny_moves_are_shown_larger_in_the_animation_and_their_labels_say_so(standalone):
+    r = standalone()
+    with r.browser() as page:
+        show(r, nudged(1), project="nudged")
+        show(r, nudged(2), project="nudged", new_version=True)
+        next_scene(page), next_scene(page)
+        b_reps_arrived(r)
+        tab_action(page, "compare", mode="diff")
+        diff = next_scene(page, timeout=DIFF_TIMEOUT)
+        moves = {move["path"].split("/")[2]: move for move in strip(page)["compare"]["moves"]}
+
+        assert moves["nudged"]["shown"] == pytest.approx(10), "0.1 mm is under 1 % of the model"
+        assert moves["tilted"]["shown"] == pytest.approx(10), "1° is under 2°"
+        assert moves["pushed"]["shown"] == 1, "20 mm is shown as it is"
+        assert np.allclose(moves["nudged"]["shift"], [0.1, 0, 0]), "the true move; the page scales it"
+
+        # Each label travels with its part's moving group, which the page moves.
+        attached = {label["text"]: label.get("group") for label in diff["data"]["shapes"]["annotations"]["labels"]}
+        assert attached["Δx +0.10"] == "/diff/nudged/moved"
+        assert attached["Δy +20.00"] == "/diff/pushed/moved"

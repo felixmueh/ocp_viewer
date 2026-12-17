@@ -27,6 +27,14 @@
  * back. The server keeps it (`compare.changes`), as it keeps the divider, so
  * every page draws the same. Moved and changed parts keep their red and green.
  *
+ * Also in the diff, `m` (or the "animate moves" switch) has the moved parts,
+ * with their pieces and labels, glide from their old place to their new one
+ * and back, pausing at each end, until it is turned off; no speed control and
+ * no scrubbing (Felix). The server keeps whether it is on (`compare.animate`)
+ * and turns it off on leaving the diff; the page moves the groups of the diff
+ * it has (`movesOf`, three-cad-viewer `Viewer.startMoves`). Greyed while the
+ * diff has no moved parts.
+ *
  * A mode the server computes in the background (the diff) is in
  * `compare.busy` meanwhile, and its button spins; the others stay usable.
  *
@@ -47,7 +55,8 @@ const MODES = [
 
 const SWAP_KEY = "q";
 const CHANGES_KEY = "c";
-// The mode the shape changes switch works in.
+const ANIMATE_KEY = "m";
+// The mode the shape changes and animate switches work in.
 const CHANGES_MODE = "diff";
 
 /**
@@ -66,6 +75,27 @@ export function splitOf(compare) {
         rightLabel: right.label,
         position: compare.divider
     };
+}
+
+/**
+ * The moves the renderer loops while the diff's moves are animated, for
+ * three-cad-viewer's `Viewer.startMoves`; null otherwise. The server sends each
+ * move in the direction the diff reads (swap included) as its group's turn
+ * about its centre at the place it comes from, then a shift, which is the
+ * renderer's `GroupMove` as it is. A tiny move is shown `shown` times larger
+ * (server/diff.py `_shown`): its turn and shift scaled, and its label says so
+ * while it plays; at rest every part is at its true place.
+ */
+export function movesOf(compare) {
+    if (!compare?.animate || compare.mode !== CHANGES_MODE || compare.moves.length === 0) return null;
+    return compare.moves.map(({ path, centre, shift, axis, angle, shown }) => ({
+        path,
+        center: centre,
+        axis,
+        angle: angle * shown,
+        offset: shift.map((value) => value * shown),
+        labelNote: Math.round(shown) > 1 ? `(shown \u00d7${Math.round(shown)})` : undefined
+    }));
 }
 
 /**
@@ -107,6 +137,21 @@ export function createCompareBar({ element, send, setButton }) {
     /** Ask for the state the switch shows not to be, so that two pages pressing at once agree. */
     function toggleChanges() {
         if (changesSwitch()) send({ command: "tab", text: { action: "changes", shown: !compare.changes } });
+    }
+
+    /** Why the animate switch is greyed now; null while it works (on, it stays usable to turn it off). */
+    function whyNoAnimate() {
+        if (!changesSwitch()) return "Animate moves: in the diff only";
+        if (compare.moves.length === 0 && !compare.animate) return "Animate moves: no moved parts";
+        return null;
+    }
+
+    function toggleAnimate() {
+        if (whyNoAnimate() === null) setAnimate(!compare.animate);
+    }
+
+    function setAnimate(on) {
+        send({ command: "tab", text: { action: "animate", on } });
     }
 
     function button(className, text, title, onClick) {
@@ -153,6 +198,11 @@ export function createCompareBar({ element, send, setButton }) {
         if (event.key === CHANGES_KEY) {
             event.preventDefault();
             toggleChanges();
+            return;
+        }
+        if (event.key === ANIMATE_KEY) {
+            event.preventDefault();
+            toggleAnimate();
             return;
         }
         const entry = MODES.find(([, , , key]) => key === event.key);
@@ -222,6 +272,18 @@ export function createCompareBar({ element, send, setButton }) {
         changesButton.disabled = !changesSwitch();
         changesButton.classList.toggle("ocp-compare-mode-on", compare.changes && !changesButton.disabled);
         element.append(changesButton);
+        const whyNot = whyNoAnimate();
+        const animateTitle =
+            whyNot ?? "Animate moves: moved parts glide from their old place to their new one and back";
+        const animateButton = button(
+            "ocp-compare-mode",
+            "animate moves",
+            `${animateTitle}  ${ANIMATE_KEY}`,
+            toggleAnimate
+        );
+        animateButton.disabled = whyNot !== null;
+        animateButton.classList.toggle("ocp-compare-mode-on", compare.animate && !animateButton.disabled);
+        element.append(animateButton);
         const swapButton = button("ocp-compare-swap", "\u21c4", `Swap A and B  ${SWAP_KEY}`, swap);
         swapButton.disabled = !swaps() || reason !== null;
         swapButton.classList.toggle("ocp-compare-mode-on", compare.swapped && !swapButton.disabled);
@@ -229,5 +291,14 @@ export function createCompareBar({ element, send, setButton }) {
         element.append(button("ocp-compare-off", "×", "Compare off", () => ask(null)));
     }
 
-    return { handle };
+    /**
+     * The renderer ended the loop itself (explode, the model's own animation):
+     * turn the switch off for every page. A new model ends it too, but the
+     * page starts it again on the new model when it is still wanted.
+     */
+    function movesStopped(reason) {
+        if (reason !== "model" && compare?.animate) setAnimate(false);
+    }
+
+    return { handle, movesStopped };
 }

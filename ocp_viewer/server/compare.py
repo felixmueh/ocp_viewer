@@ -38,7 +38,11 @@ booleans on the versions' B-reps, which take seconds and so run in a worker
 process (diff.py) while A stays on screen. It pairs the versions' parts and
 draws a part that only moved in a blue tint at A's place, B's place as blue
 edges, with a label; its shape changes switch (`Comparison.changes_shown`)
-draws changed parts grey, so that only the moves stand out.
+draws changed parts grey, so that only the moves stand out. Its animate
+switch (`Comparison.animating`) has every page glide the moved parts from
+their old place to their new one and back, until it is turned off; the page
+moves what it has (the `moves` of the `compare` entry), so nothing is drawn
+again.
 
 Swap exchanges A and B in the mode on screen (`Comparison.swapped`): which
 side of the split each is on, which is solid in the overlay, which way the
@@ -240,6 +244,9 @@ class Comparison:
         # are grey as identical ones, so that only moves stand out. Every
         # page draws the same; compare off forgets it.
         self.changes_shown = True
+        # Whether the pages animate the diff's moves, in a loop; only in the
+        # diff, so leaving it, to off or to another mode, stops it.
+        self.animating = False
         # The page's camera when a mode that fits the view went on, which
         # leaving it restores.
         self._camera_before = None
@@ -315,6 +322,7 @@ class Comparison:
             "busy": [name for name, mode in MODES.items() if mode.from_breps] if computing else [],
             "legend": self._legend(tabs, lineup),
             "changes": self.changes_shown,
+            "animate": self.animating,
             # The moves the diff on screen draws, for the page to animate
             # (`diff.DiffResult.drawn`); none in another mode, or while the
             # diff is computed.
@@ -370,6 +378,8 @@ class Comparison:
             self.changes_shown = True
         if mode != SPLIT:
             self.divider = SPLIT_MIDDLE
+        if mode != DIFF:
+            self.animating = False
         return camera
 
     def swap(self):
@@ -380,6 +390,14 @@ class Comparison:
     def show_changes(self, shown):
         """Draw the diff's changed parts with their red and green, or grey as identical ones."""
         self.changes_shown = bool(shown)
+
+    def animate(self, on):
+        """Animate the diff's moves on every page, or stop; nothing outside the diff.
+
+        Whether it has moves to animate is the page's to show: a version step
+        may bring them back, and the loop with them.
+        """
+        self.animating = bool(on) and self.mode == DIFF
 
     def move_divider(self, position):
         """Put split's divider at `position`, a share of the view's width, kept within the view."""

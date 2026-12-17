@@ -40,7 +40,7 @@ limitations under the License.
             import { createPage } from "./static/js/ocp-viewer-core/index.js";
             import { Comms } from "./static/js/comms.js";
             import { createTabStrip } from "./static/js/tab-strip.js";
-            import { createCompareBar, splitOf } from "./static/js/compare-bar.js";
+            import { createCompareBar, movesOf, splitOf } from "./static/js/compare-bar.js";
 
             // The page is ocp-viewer-core's, the same one ocp_vscode's webview
             // builds. What is left here is how this host starts: the settings
@@ -90,6 +90,14 @@ limitations under the License.
             let split = null;
             let compareButton = null;
             let pageViewer = null;
+            // The diff's moves the renderer loops while they are animated
+            // (compare-bar.js movesOf); null while not.
+            let moves = null;
+            function playMoves() {
+                if (pageViewer === null) return;
+                if (moves === null) pageViewer.stopMoves();
+                else pageViewer.startMoves({ moves, onStop: (reason) => compareBar.movesStopped(reason) });
+            }
             // Where Felix leaves the divider goes to the server, which keeps
             // it for every page and a reload and sends it back in `tabs`.
             function withDividerReport(options) {
@@ -107,6 +115,14 @@ limitations under the License.
                     pageViewer = this;
                     this.setSplit(withDividerReport(split));
                     this.setCompareButton(compareButton);
+                }
+
+                // A new model ends the loop (its groups are gone): the next
+                // one loops again while the moves are animated. The diff and
+                // the `tabs` message that says its moves come in either order.
+                render(...args) {
+                    super.render(...args);
+                    if (moves !== null) playMoves();
                 }
             }
 
@@ -209,6 +225,11 @@ limitations under the License.
                     if (JSON.stringify(next) !== JSON.stringify(split)) {
                         split = next;
                         pageViewer?.setSplit(withDividerReport(split));
+                    }
+                    const nextMoves = movesOf(message.compare);
+                    if (JSON.stringify(nextMoves) !== JSON.stringify(moves)) {
+                        moves = nextMoves;
+                        playMoves();
                     }
                 }
             });

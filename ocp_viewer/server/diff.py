@@ -102,6 +102,16 @@ LABEL_LEADER = [0.0, 40.0]
 # Equal labels closer than this share of the diff's diagonal are one, `×2`.
 LABEL_MERGE = 0.05
 
+# The animation shows a tiny move larger, so that it can be seen (spec,
+# "Animate moves"): a shift under this share of the diff's diagonal, with a
+# turn under `TINY_TURN` degrees, is shown up to `EXAGGERATION` times, but
+# not past `SHOWN_SHIFT` of the diagonal or `SHOWN_TURN` degrees.
+TINY_SHIFT = 0.01
+TINY_TURN = 2.0
+EXAGGERATION = 10.0
+SHOWN_SHIFT = 0.05
+SHOWN_TURN = 30.0
+
 # A placement that leaves a shape where it is, as [translation, quaternion].
 IDENTITY = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]]
 
@@ -141,7 +151,7 @@ class DiffResult:
 
         The moves, for the page to animate (ticket 03), one per moved part,
         in the direction the diff reads: {"path": its `MOVING` group,
-        "centre", "shift", "axis", "angle", "label"}. The group's `loc` puts
+        "centre", "shift", "axis", "angle", "label", "shown"}. The group's `loc` puts
         the part at the place it has in the version read to; with the group
         at no `loc` at all, the part is at its place in the version read
         from. The pose `s` of the way between (0 there, 1 at rest) turns the
@@ -149,7 +159,9 @@ class DiffResult:
         shifts it by `s · shift`; `centre` is the part's centre of mass at
         its place in the version read from, `shift` how far that centre
         moves, `angle` is never negative. `label` is the label's text, which
-        is also in the model's annotations.
+        is also in the model's annotations, attached to the group (`group`).
+        `shown` is how many times larger the animation shows the move (1, or
+        up to `EXAGGERATION` for a tiny one); the true move is the one given.
         """
         assert self.data is not None and self.measured is not None, "drawn only when it did not fail"
         a_first = a_backend == self.first
@@ -213,11 +225,16 @@ class DiffResult:
                 text = delta_text(motion)
                 moves.append({"path": moving, **motion, "label": text})
                 (low, high) = part["boxes"]["first" if to_first else "second"]
-                labels.append({"at": [(low[0] + high[0]) / 2, (low[1] + high[1]) / 2, high[2]], "text": text})
+                labels.append(
+                    {"at": [(low[0] + high[0]) / 2, (low[1] + high[1]) / 2, high[2]], "text": text, "group": moving}
+                )
 
         shapes = {**self.data["shapes"], "id": DIFF_ROOT, "name": DIFF_ROOT[1:], "parts": tree.root["parts"]}
+        diagonal = _diagonal(shapes.get("bb") or {})
+        for move in moves:
+            move["shown"] = _shown(move, diagonal)
         if labels:
-            shapes["annotations"] = {"labels": _merged_labels(labels, shapes.get("bb") or {})}
+            shapes["annotations"] = {"labels": _merged_labels(labels, diagonal)}
         data = {**self.data, "shapes": shapes}
         measured = {**self.measured, "id": DIFF_ROOT, "parts": tree.measured_root["parts"]}
         return data, measured, moves
@@ -356,12 +373,34 @@ def delta_text(motion):
     return ", ".join(parts)
 
 
-def _merged_labels(labels, box):
-    """The moves' labels, blue, with equal ones close together as one: `Δz −1.00 ×2`, at their middle."""
-    diagonal = math.dist(
+def _diagonal(box):
+    """The diagonal of a model's `bb`, the size moves are measured against."""
+    return math.dist(
         [box.get("xmin", 0.0), box.get("ymin", 0.0), box.get("zmin", 0.0)],
         [box.get("xmax", 0.0), box.get("ymax", 0.0), box.get("zmax", 0.0)],
     )
+
+
+def _shown(motion, diagonal):
+    """How many times larger the animation shows a move: 1 unless it is tiny (as the prototype's `k`)."""
+    shift = math.hypot(*motion["shift"])
+    angle = motion["angle"]
+    if shift >= TINY_SHIFT * diagonal or angle >= TINY_TURN:
+        return 1.0
+    factor = EXAGGERATION
+    if shift > 0:
+        factor = min(factor, SHOWN_SHIFT * diagonal / shift)
+    if angle > 0:
+        factor = min(factor, SHOWN_TURN / angle)
+    return max(1.0, factor)
+
+
+def _merged_labels(labels, diagonal):
+    """The moves' labels, blue, with equal ones close together as one: `Δz −1.00 ×2`, at their middle.
+
+    A merged label travels with the first of its parts' groups: equal moves
+    close together glide alike.
+    """
     clusters = []
     for label in labels:
         for cluster in clusters:
@@ -374,7 +413,9 @@ def _merged_labels(labels, box):
     for cluster in clusters:
         at = [sum(label["at"][i] for label in cluster) / len(cluster) for i in range(3)]
         text = cluster[0]["text"] + (f" \u00d7{len(cluster)}" if len(cluster) > 1 else "")
-        merged.append({"at": at, "text": text, "color": MOVED_COLOR, "leader": LABEL_LEADER})
+        merged.append(
+            {"at": at, "text": text, "color": MOVED_COLOR, "leader": LABEL_LEADER, "group": cluster[0]["group"]}
+        )
     return merged
 
 
