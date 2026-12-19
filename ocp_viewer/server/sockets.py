@@ -35,7 +35,7 @@ from ocp_viewer_core.comms import MessageType
 from websockets.exceptions import ConnectionClosed
 
 from .compare import MODES
-from .scene import CAMERA_KEYS, KEEP
+from .scene import CAMERA_KEYS, KEEP, ascii_json, keyed, model_by_key
 from .screenshot import save_png_data_url
 from .tab_store import CLOSED_KEPT_DAYS
 from .tabs import BY_PAGE
@@ -77,7 +77,7 @@ def handle(viewer, ws):
             elif kind == UPDATE:
                 _update(viewer, ws, payload)
             elif kind == LISTEN:
-                _register(viewer, ws)
+                _register(viewer, ws, payload)
             elif kind == BACKEND:
                 _backend(viewer, ws, payload)
     finally:
@@ -98,13 +98,26 @@ def _to_browser(viewer, payload, warn=True):
             viewer.no_browser()
         return False
     try:
-        viewer.browser.send(payload)
+        viewer.browser.send(ascii_json(payload))
     except ConnectionClosed:
         viewer.browser = None
         if warn:
             viewer.no_browser()
         return False
     return True
+
+
+def takes_model_refs(ws):
+    """Whether the page on `ws` keeps models and is sent `model_ref`s for them (`Scene.page_messages`).
+
+    A page says so when it registers; any other client (an older page, a
+    test's socket) is sent every model whole, as before.
+    """
+    return getattr(ws, "takes_model_refs", False)
+
+
+def _scene_messages(ws, scene, camera=None):
+    return scene.page_messages(camera) if takes_model_refs(ws) else scene.messages(camera=camera)
 
 
 def _say_unrelayed(viewer, kept):
@@ -170,7 +183,7 @@ def show_active(viewer, camera=KEEP):
         if tab is None:
             _to_browser(viewer, orjson.dumps({"type": "clear"}).decode("utf-8"), warn=False)
             return
-        for message in screen_scene(viewer).messages(camera=camera):
+        for message in _scene_messages(viewer.browser, screen_scene(viewer), camera):
             _to_browser(viewer, message, warn=False)
         model = screen_backend(viewer)
         if model is not None:
@@ -298,8 +311,11 @@ def _command(viewer, ws, payload):
         _to_browser(viewer, payload)
 
 
-def _register(viewer, ws):
+def _register(viewer, ws, payload="{}"):
     """Make `ws` the browser, and send it the scene the last `show()` left.
+
+    `payload` is what the page says of itself: `{"model_refs": true}` from a
+    page that keeps models (`takes_model_refs`).
 
     A first open, a reload and a second tab all register like this, and each
     would otherwise draw the logo until the next `show()`.
@@ -310,13 +326,15 @@ def _register(viewer, ws):
     first message ~100 ms after `load`). A scene that arrived earlier would be
     drawn over by the logo.
     """
+    about = _decode(payload)
+    ws.takes_model_refs = isinstance(about, dict) and about.get("model_refs") is True
     with viewer.scene_lock:
         viewer.browser = ws
         print("Info: Browser as viewer client registered")
-        ws.send(viewer.tabs_message())
+        ws.send(ascii_json(viewer.tabs_message()))
         scene = screen_scene(viewer)
-        for message in scene.messages() if scene is not None else []:
-            ws.send(message)
+        for message in _scene_messages(ws, scene) if scene is not None else []:
+            ws.send(ascii_json(message))
 
 
 def _model(viewer, ws, payload):
@@ -327,6 +345,8 @@ def _model(viewer, ws, payload):
     """
     viewer.python = ws
     viewer.log("Received a new model")
+    # Kept as the page is sent it (`ascii_json`), so that is done once.
+    payload = ascii_json(payload)
     message = _decode(payload)
     with viewer.scene_lock:
         comparing = viewer.compare.mode is not None and isinstance(message, dict) and message.get("type") == "data"
@@ -351,6 +371,10 @@ def _model(viewer, ws, payload):
             if relay:
                 show_active(viewer, KEEP)
         else:
+            key = tab.scene.key if tab is not None and isinstance(message, dict) and message.get("type") == "data" else None
+            if relay and key is not None and takes_model_refs(viewer.browser):
+                # The page keeps the model under its key, for a step back to it.
+                _to_browser(viewer, keyed(key), warn=False)
             relayed = relay and _to_browser(viewer, payload, warn=False)
         if changed or (comparing and viewer.compare.describe(viewer.tabs) != toolbar):
             _to_browser(viewer, viewer.tabs_message(), warn=False)
@@ -410,6 +434,21 @@ def _backend(viewer, ws, payload):
         if viewer.compare.describe(viewer.tabs) != compared:
             send_tabs(viewer)
     ws.send(orjson.dumps({"ok": True}))
+
+
+def _send_model(viewer, key):
+    """The model a `model_ref` named, which the page does not have: after `keyed`, or that it is gone.
+
+    Gone when the scene was dropped meanwhile (a version beyond the last ten,
+    a new show into the tab); the messages that replaced it are on their way.
+    """
+    with viewer.scene_lock:
+        model = model_by_key(key)
+        if model is None:
+            _to_browser(viewer, orjson.dumps({"type": "model_gone", "key": key}).decode("utf-8"), warn=False)
+            return
+        _to_browser(viewer, keyed(key), warn=False)
+        _to_browser(viewer, model, warn=False)
 
 
 def _tab(viewer, request):
@@ -593,6 +632,8 @@ def _update(viewer, ws, payload):
         viewer.log("Viewer has started")
     elif command == "tab":
         _tab(viewer, message.get("text"))
+    elif command == "model":
+        _send_model(viewer, (message.get("text") or {}).get("key"))
     else:
         changes = message["text"]
         viewer.record(changes)

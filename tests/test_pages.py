@@ -92,16 +92,16 @@ def test_the_page_carries_the_settings_as_json_literals(config_file):
 
 
 def test_the_page_dials_back_where_the_browser_reached_the_server():
-    assert 'new Comms("cad.local", "8080", undefined)' in rendered(Viewer({}), Host="cad.local:8080")
+    assert 'new Comms("cad.local", "8080", undefined, ' in rendered(Viewer({}), Host="cad.local:8080")
     # Behind a proxy or on port 80 the Host header has no port; comms.js reads
     # an empty port as the scheme's default.
-    assert 'new Comms("cad.local", "", undefined)' in rendered(Viewer({}), Host="cad.local")
+    assert 'new Comms("cad.local", "", undefined, ' in rendered(Viewer({}), Host="cad.local")
 
 
 def test_the_reconnect_limit_is_rendered_when_given_and_left_to_the_page_otherwise():
-    assert 'new Comms("127.0.0.1", "3939", 7)' in rendered(Viewer({"max_reconnect_attempts": 7}))
-    assert 'new Comms("127.0.0.1", "3939", -1)' in rendered(Viewer({"max_reconnect_attempts": -1}))
-    assert 'new Comms("127.0.0.1", "3939", undefined)' in rendered(Viewer({}))
+    assert 'new Comms("127.0.0.1", "3939", 7, ' in rendered(Viewer({"max_reconnect_attempts": 7}))
+    assert 'new Comms("127.0.0.1", "3939", -1, ' in rendered(Viewer({"max_reconnect_attempts": -1}))
+    assert 'new Comms("127.0.0.1", "3939", undefined, ' in rendered(Viewer({}))
 
 
 def test_the_tab_title_is_the_given_one_escaped_or_the_default():
@@ -117,7 +117,7 @@ def test_a_query_string_does_not_change_the_route():
 @pytest.mark.parametrize(
     "name, content_type, start",
     [
-        ("js/comms.js", "text/javascript", b"function handleMessage"),
+        ("js/comms.js", "text/javascript", b"/*\n * The page's websocket"),
         ("js/ocp-viewer-core/index.js", "text/javascript", None),
         ("js/three-cad-viewer.esm.js", "text/javascript", None),
         ("css/three-cad-viewer.css", "text/css", None),

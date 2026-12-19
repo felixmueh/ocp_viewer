@@ -44,11 +44,37 @@ shows what the last `show()` would have shown, not what the last page showed.
 # limitations under the License.
 #
 
+import codecs
+import uuid
+import weakref
+
 import orjson
 
 # The camera modes that carry the page's previous camera over to the new model.
 # A page that connects later has no previous camera but the logo's.
 CARRY_OVER_CAMERA = ("keep", "center")
+
+
+# Every scene with a model, by its key, for a page that asks for the model a
+# `model_ref` named (`Scene.page_messages`, `model_by_key`). Weak: a scene a tab
+# dropped is gone from here too, and the page is told so.
+_by_key = weakref.WeakValueDictionary()
+
+
+def model_by_key(key):
+    """The model message of the scene whose model is `key`, or None when no such scene is left."""
+    scene = _by_key.get(key) if isinstance(key, str) else None
+    if scene is None or not scene._has_model or scene._key != key:
+        return None
+    # Escaped once: a model kept from before the server did it (on disk, from
+    # an older viewer) would be escaped again on every send.
+    scene._base = ascii_json(scene._base)
+    return scene._base
+
+
+def keyed(key):
+    """The message that says the next one is the model `key`: what the page caches it under."""
+    return orjson.dumps({"type": "model_key", "key": key}).decode("utf-8")
 
 
 class Scene:
@@ -59,6 +85,11 @@ class Scene:
         # while nothing has been shown since the viewer started.
         self._base = None
         self._has_model = False
+        # A name for the model in `_base`, new with every model, under which a
+        # page keeps it (`page_messages`); and the model's config, decoded,
+        # None until needed.
+        self._key = None
+        self._config = None
         # Config keys set by `ui` messages since the model, in the order they
         # were last set, so a replay applies them in the order that won.
         self._ui = {}
@@ -83,6 +114,7 @@ class Scene:
                 return False
             self._base = _for_a_new_page(payload, message)
             self._has_model = True
+            self._new_key(_new_page_config(message.get("config")))
             self._ui = {}
             self._animation = None
             return True
@@ -90,6 +122,7 @@ class Scene:
         if kind == "clear":
             self._base = payload
             self._has_model = False
+            self._key = self._config = None
             self._ui = {}
             self._animation = None
             return True
@@ -116,6 +149,16 @@ class Scene:
             self._ui[key] = value
         return True
 
+    def _new_key(self, config=None):
+        self._key = uuid.uuid4().hex
+        self._config = config
+        _by_key[self._key] = self
+
+    @property
+    def key(self):
+        """The name of the model on screen in this scene, None without a model."""
+        return self._key if self._has_model else None
+
     def stored(self):
         """What the scene is made of, for keeping it on disk (tab_store.py): (model or clear, has_model, ui, animation).
 
@@ -128,6 +171,8 @@ class Scene:
         """The scene `stored` described, back from disk."""
         scene = cls()
         scene._base, scene._has_model, scene._ui, scene._animation = base, has_model, dict(ui), animation
+        if has_model and base is not None:
+            scene._new_key()
         return scene
 
     def model(self):
@@ -137,6 +182,39 @@ class Scene:
         into one; decoded on each call, since it caches what it composes.
         """
         return orjson.loads(self._base) if self._has_model and self._base is not None else None
+
+    def page_messages(self, camera=None):
+        """The messages that draw this scene for a page that keeps models (`messages` for `camera`).
+
+        The model goes as a `model_ref`: its key and the config to draw it
+        with, a few hundred bytes. A page that has the model draws it from
+        memory, a version step in a fraction of the time; one that has not
+        asks for it by its key (`model_by_key`), and gets it after `keyed`.
+        """
+        if self._base is None:
+            return []
+        if not self._has_model:
+            return [self._base]
+        config = self._model_config()
+        if camera is not None:
+            config = _camera_config(config, camera)
+        replay = [orjson.dumps({"type": "model_ref", "key": self._key, "config": config}).decode("utf-8")]
+        return replay + self._after_model()
+
+    def _model_config(self):
+        if self._config is None:
+            self._config = orjson.loads(self._base).get("config") or {}
+        return self._config
+
+    def _after_model(self):
+        replay = []
+        if self._ui:
+            replay.append(orjson.dumps({"type": "ui", "config": self._ui}).decode("utf-8"))
+        if self._animation is not None:
+            replay.append(self._animation)
+        # TODO: a `set_relative_time` command after the animation is not kept,
+        # so a replayed animation starts from its beginning.
+        return replay
 
     def messages(self, camera=None):
         """The messages that draw this scene, in order.
@@ -156,14 +234,7 @@ class Scene:
         base = self._base
         if camera is not None and self._has_model:
             base = _with_camera(base, camera)
-        replay = [base]
-        if self._ui:
-            replay.append(orjson.dumps({"type": "ui", "config": self._ui}).decode("utf-8"))
-        if self._animation is not None:
-            replay.append(self._animation)
-        # TODO: a `set_relative_time` command after the animation is not kept,
-        # so a replayed animation starts from its beginning.
-        return replay
+        return [base] + self._after_model()
 
 
 # The model config's camera keys: where a show put the camera. A switch drops
@@ -178,7 +249,12 @@ KEEP = "keep"
 def _with_camera(payload, camera):
     """The model message with `camera` in place of the one the show set: `KEEP`, or a camera to go to."""
     message = orjson.loads(payload)
-    config = {key: value for key, value in message.get("config", {}).items() if key not in CAMERA_KEYS}
+    return orjson.dumps({**message, "config": _camera_config(message.get("config", {}), camera)}).decode("utf-8")
+
+
+def _camera_config(config, camera):
+    """`config` with `camera` in place of the one the show set: `KEEP`, or a camera to go to."""
+    config = {key: value for key, value in config.items() if key not in CAMERA_KEYS}
     if camera == KEEP:
         config["resetCamera"] = "keep"
     else:
@@ -186,7 +262,40 @@ def _with_camera(payload, camera):
         # rather than carrying over the direction of the camera before.
         config.update({key: camera[key] for key in CAMERA_KEYS if key in camera})
         config["resetCamera"] = "reset"
-    return orjson.dumps({**message, "config": config}).decode("utf-8")
+    return config
+
+
+def _json_escape(error):
+    """A codec error handler: the characters ASCII cannot encode, as JSON's `\\uXXXX` escapes."""
+    escaped = []
+    for char in error.object[error.start : error.end]:
+        code = ord(char)
+        if code > 0xFFFF:
+            code -= 0x10000
+            escaped.append(f"\\u{0xD800 + (code >> 10):04x}\\u{0xDC00 + (code & 0x3FF):04x}")
+        else:
+            escaped.append(f"\\u{code:04x}")
+    return "".join(escaped), error.end
+
+
+codecs.register_error("ocp_viewer.json_escape", _json_escape)
+
+
+def ascii_json(payload):
+    """`payload`, JSON text, with every character beyond ASCII written as a `\\uXXXX` escape.
+
+    The same JSON. A browser keeps a string with any character beyond Latin-1
+    as two bytes a character, and one beyond ASCII slows its websocket's
+    decoding: a model of 78 MB whose version name had a `°` took 2.5x as long
+    to arrive and twice as long to parse. Python's own names travel in the
+    model (`new_version="up-light -70°"`), and orjson writes them raw. Outside
+    JSON's strings there are no such characters, so escaping them all is safe.
+    `str.isascii` is constant time, so an ASCII payload costs nothing; the
+    encoder runs over ASCII in C (78 MB: 150 ms, where a regex took 1.1 s).
+    """
+    if payload.isascii():
+        return payload
+    return payload.encode("ascii", "ocp_viewer.json_escape").decode("ascii")
 
 
 def _decode(payload):
@@ -194,6 +303,15 @@ def _decode(payload):
         return orjson.loads(payload)
     except orjson.JSONDecodeError:
         return None
+
+
+def _new_page_config(config):
+    """The config of the model `_for_a_new_page` keeps: a carried-over camera reset."""
+    if not isinstance(config, dict):
+        return {}
+    if config.get("resetCamera") in CARRY_OVER_CAMERA:
+        return {**config, "resetCamera": "reset"}
+    return config
 
 
 def _for_a_new_page(payload, message):

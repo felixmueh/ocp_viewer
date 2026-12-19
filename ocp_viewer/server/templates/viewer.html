@@ -41,12 +41,16 @@ limitations under the License.
             import { Comms } from "./static/js/comms.js";
             import { createTabStrip } from "./static/js/tab-strip.js";
             import { createCompareBar, movesOf, splitOf } from "./static/js/compare-bar.js";
+            import { createModelCache } from "./static/js/model-cache.js";
 
             // The page is ocp-viewer-core's, the same one ocp_vscode's webview
             // builds. What is left here is how this host starts: the settings
             // are filled into this page by the server, and the channel to
             // Python is a websocket back to the server that served this page.
-            const comms = new Comms($ws_host, $ws_port, $max_retries);
+            const comms = new Comms($ws_host, $ws_port, $max_retries, {
+                onMessage: (text) => receive(text),
+                onOpen: () => models.reset()
+            });
 
             function send(command, message) {
                 // A Select-tool selection lands in the system clipboard - the
@@ -155,6 +159,8 @@ limitations under the License.
                 Timer,
                 send,
                 getSize,
+                // Messages come from `receive` below, not the window.
+                listen: false,
                 theme: settings.theme,
                 overrides: {
                     display: {
@@ -206,33 +212,61 @@ limitations under the License.
                 for (const key of ["project", "tab", "file"]) address.searchParams.delete(key);
                 history.replaceState(null, "", address);
             }
-            // Every message from the server arrives as a window message, and
-            // the core parses each; a model is large, so the strip looks at
-            // the start of the text before parsing its own.
-            window.addEventListener("message", (event) => {
-                if (typeof event.data === "string" && event.data.startsWith('{"type":"tabs"')) {
-                    const message = JSON.parse(event.data);
-                    if (linkNotice !== null) {
-                        message.notice ??= linkNotice;
-                        linkNotice = null;
-                    }
-                    tabStrip.handle(message);
-                    compareBar.handle(message.compare);
-                    // The renderer finds the split's groups in whatever
-                    // model it has, so this may come before or after the
-                    // composed scene; the divider keeps its place meanwhile.
-                    const next = splitOf(message.compare);
-                    if (JSON.stringify(next) !== JSON.stringify(split)) {
-                        split = next;
-                        pageViewer?.setSplit(withDividerReport(split));
-                    }
-                    const nextMoves = movesOf(message.compare);
-                    if (JSON.stringify(nextMoves) !== JSON.stringify(moves)) {
-                        moves = nextMoves;
-                        playMoves();
+            window.addEventListener("resize", () => page.resize(), true);
+
+            function handleTabs(message) {
+                if (linkNotice !== null) {
+                    message.notice ??= linkNotice;
+                    linkNotice = null;
+                }
+                tabStrip.handle(message);
+                compareBar.handle(message.compare);
+                // The renderer finds the split's groups in whatever
+                // model it has, so this may come before or after the
+                // composed scene; the divider keeps its place meanwhile.
+                const next = splitOf(message.compare);
+                if (JSON.stringify(next) !== JSON.stringify(split)) {
+                    split = next;
+                    pageViewer?.setSplit(withDividerReport(split));
+                }
+                const nextMoves = movesOf(message.compare);
+                if (JSON.stringify(nextMoves) !== JSON.stringify(moves)) {
+                    moves = nextMoves;
+                    playMoves();
+                }
+            }
+
+            // The models this page keeps, for version steps and switches back
+            // (js/model-cache.js). Six of a large assembly are a few hundred MB.
+            const models = createModelCache({
+                size: 6,
+                request: (key) => comms.sendStatus({ command: "model", text: { key } }),
+                // A model's render and the zoom, theme and resize the core
+                // applies after it paint once (Viewer.batchUpdates). Only
+                // models: a screenshot reads the canvas within its message.
+                // The first model builds the viewer, so has none to batch on.
+                deliver: (message) =>
+                    message.type !== "data" || pageViewer === null
+                        ? page.handleMessage(message)
+                        : pageViewer.batchUpdates(() => page.handleMessage(message)),
+                // The renderer decoded the model's base64 into the tree it
+                // holds (`decodeInstancedFormat` resolves the refs in place):
+                // the kept model keeps that tree, not the base64.
+                compact: (message) => {
+                    const data = message.data;
+                    if (Array.isArray(data?.instances) && pageViewer?.shapes === data.shapes) {
+                        delete data.instances;
                     }
                 }
             });
+
+            // Every message from the server, parsed once: the strip's, or the
+            // page's through the model cache.
+            function receive(text) {
+                const message = JSON.parse(text);
+                if (message.type === "tabs") handleTabs(message);
+                else models.receive(message);
+            }
 
             // Shown on load rather than when told to: nothing is going to send
             // this host a splash, because it is the server.

@@ -74,15 +74,17 @@ class Running:
                 return orjson.loads(ws.recv(timeout=10))
         return None
 
-    def browser(self, tabs=False):
+    def browser(self, tabs=False, model_refs=False):
         """A connection registered as the page registers itself, once the server has it.
 
         The `tabs` messages that draw the page's tab strip are set aside in the
         page's `.tabs`, so a test about the scene reads only the scene; with
-        `tabs=True` it reads them too.
+        `tabs=True` it reads them too. `model_refs=True` registers as the page
+        does, which keeps models and is sent `model_ref`s (scene.py); without,
+        it is sent every model whole.
         """
         ws = Page(connect(self.url, max_size=None), tabs)
-        ws.send("L:{}")
+        ws.send("L:" + orjson.dumps({"model_refs": True} if model_refs else {}).decode())
         deadline = time.time() + 5
         while self.viewer.browser is None:
             assert time.time() < deadline, "the server never registered the browser"

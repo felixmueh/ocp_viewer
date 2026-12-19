@@ -1,13 +1,18 @@
-function handleMessage(message) {
-    console.log("Handling message");
-    window.postMessage(message, window.location.origin);
-}
-
+/*
+ * The page's websocket to the server. Each message goes to `onMessage` as the
+ * text that arrived, and `onOpen` runs on every (re)connection.
+ *
+ * Upstream re-posted every message to the window (`window.postMessage`), for
+ * the core's window listener: a copy of the whole text, 0.35-1 s for a 70 MB
+ * model, and a log line holding a slice of it. The page hands it on itself.
+ */
 class Comms {
-    constructor(host, port, maxRetries = 300) {
+    constructor(host, port, maxRetries = 300, { onMessage, onOpen = () => {} } = {}) {
         this.host = host;
         this.port = port;
         this.maxRetries = maxRetries;
+        this.onMessage = onMessage;
+        this.onOpen = onOpen;
         this.retry = 0;
         this.createWebsocket();
     }
@@ -31,12 +36,12 @@ class Comms {
             this.retry = 0;
             const warning = document.getElementById("connection-warning");
             if (warning) warning.remove();
+            this.onOpen();
             this.register();
         };
 
         this.socket.onmessage = (event) => {
-            console.log("Message received from server:", event.data.substring(0, 200) + "...");
-            handleMessage(event.data);
+            this.onMessage(event.data);
         };
 
         this.socket.onerror = (error) => {
@@ -75,8 +80,9 @@ class Comms {
     }
 
     register() {
-        const msg = "L:{}";
-        this.socket.send(msg);
+        // This page keeps models: the server sends a model it may have as a
+        // `model_ref` (js/model-cache.js).
+        this.socket.send(`L:${JSON.stringify({ model_refs: true })}`);
     }
 
     sendStatus(status) {
