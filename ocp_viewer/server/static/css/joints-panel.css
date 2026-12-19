@@ -165,8 +165,9 @@
 
 .ocp-joint-line {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 6px;
+    gap: 2px 6px;
 }
 
 .ocp-joint-name {
@@ -174,6 +175,11 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+/* A long name takes the whole line; its slider, field and unit wrap under it */
+.ocp-joint-name.ocp-joint-name-long {
+    flex-basis: 100%;
 }
 
 .ocp-joint-slider {

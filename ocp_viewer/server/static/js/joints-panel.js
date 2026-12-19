@@ -281,6 +281,8 @@ const STORED_POSES = "ocp-viewer-joint-poses";
 // A choice of up to this many options is drawn as buttons side by side, all
 // options in view; one with more as a select, which the panel's width takes.
 const BUTTONS_UP_TO = 3;
+// The longest joint name, in characters, that fits the name column beside a slider
+const LONGEST_NAME_BESIDE_SLIDER = 8;
 
 /** A choice's name or option in Copy for agent's line: quoted when it has a space or an equals sign. */
 function word(text) {
@@ -856,6 +858,10 @@ export function createJointsPanel({ element, send, getViewer }) {
         row.style.paddingLeft = `${depth * 14}px`;
         const line = make("div", "ocp-joint-line");
         const name = make("span", "ocp-joint-name", joint.name);
+        // A name that does not fit the name column stands on a line of its
+        // own, over its slider: names that differ only at their end
+        // (`capstan_motor_dx`, `_dz`) must stay readable
+        name.classList.toggle("ocp-joint-name-long", joint.name.length > LONGEST_NAME_BESIDE_SLIDER);
         if (joint.note) name.title = joint.note;
         name.addEventListener("click", () => selectFromRow(joint));
         row.classList.toggle("ocp-joint-selected", unlocked && joint.name === selectedJoint);
