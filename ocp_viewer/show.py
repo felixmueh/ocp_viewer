@@ -181,6 +181,7 @@ def annotate(
     scale_bar=None,
     text_scale=None,
     hud=None,
+    drawings=None,
     port=None,
 ):
     """Replace the annotations of a viewer tab, leaving its model: `show()`'s annotation keywords, nothing else.
@@ -211,9 +212,16 @@ def annotate(
 
     live = any(callable(getattr(lb, "text", None)) or isinstance(getattr(lb, "text", None), tuple) for lb in labels or [])
     live = live or any(getattr(h, "cursor", None) is not None for h in (hud if isinstance(hud, (list, tuple)) else [hud]))
+    live = live or any(
+        not isinstance(getattr(d, "items", None), (list, tuple))
+        for d in (drawings if isinstance(drawings, (list, tuple)) else [drawings])
+        if d is not None
+    )
     # Live functions are tabulated over the tab's joints, which only the viewer holds now.
     mechanism = ask({"type": "mechanism", "project": project, "scene": scene})["mechanism"] if live else None
-    annotations = encode_annotations(dims, labels, highlight, caption, scale_bar, text_scale, hud, mechanism)
+    annotations = encode_annotations(
+        dims, labels, highlight, caption, scale_bar, text_scale, hud, mechanism, drawings
+    )
     ask({"type": "annotations", "project": project, "scene": scene, "annotations": annotations or {}})
 
 

@@ -860,6 +860,12 @@ def _move_annotations(source, offset, into, first):
         if isinstance(label.get("leader"), list) and len(label["leader"]) == 3:
             moved["leader"] = _moved(label["leader"], offset)
         into["labels"].append(moved)
+    for drawing in source.get("drawings") or []:
+        moved = {**drawing, "items": _moved_items(drawing["items"], offset)}
+        if "table" in drawing:
+            frames = [_moved_items(frame, offset) for frame in drawing["table"]["frames"]]
+            moved["table"] = {**drawing["table"], "frames": frames}
+        into.setdefault("drawings", []).append(moved)
     for edge in source.get("edges") or []:
         into.setdefault("edges", []).append({**edge, "segments": _moved_flat(edge["segments"], offset)})
     for face in source.get("faces") or []:
@@ -872,6 +878,16 @@ def _move_annotations(source, offset, into, first):
 
 def _moved(point, offset):
     return [point[0] + offset, *point[1:]]
+
+
+def _moved_items(items, offset):
+    """A drawing's paths and texts (drawing.py, `encode_items`) moved along X."""
+    return [
+        {**item, "points": [_moved(p, offset) for p in item["points"]]}
+        if "points" in item
+        else {**item, "at": _moved(item["at"], offset)}
+        for item in items
+    ]
 
 
 def _moved_flat(values, offset):

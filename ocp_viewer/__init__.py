@@ -52,6 +52,7 @@ from ocp_viewer_core.tessellator import ImageFace
 
 from ._version import __version__
 from .annotations import Dim, Highlight, Hud, Label
+from .drawing import Angle, Arc, Arrow, CentreMark, Circle, Distance, Drawing, Hatch, Line, Polyline, Text
 from .comms import *
 from .config import *
 from .mechanism import Choice, Joint, Pose
@@ -62,20 +63,30 @@ from .show import *
 # instance from comms.py's __all__, not the submodule.
 __all__ = [
     "AnalysisTool",
+    "Angle",
     "Animation",
+    "Arc",
+    "Arrow",
     "BaseColorMap",
     "Camera",
+    "CentreMark",
     "Choice",
+    "Circle",
     "Collapse",
     "ColorMap",
     "Dim",
+    "Distance",
+    "Drawing",
     "GoldenRatioColormap",
+    "Hatch",
     "Highlight",
     "Hud",
     "ImageFace",
     "Joint",
     "Label",
+    "Line",
     "ListedColorMap",
+    "Polyline",
     "Pose",
     "Render",
     "SeededColormap",
@@ -85,6 +96,7 @@ __all__ = [
     "StudioEnvironment",
     "StudioTextureMapping",
     "StudioToneMapping",
+    "Text",
     "UiTab",
     "annotate",
     "combined_config",

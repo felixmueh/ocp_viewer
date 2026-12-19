@@ -48,6 +48,7 @@ from typing import Any
 from ocp_viewer_core.comms import is_pytest
 from ocp_viewer_core.show import Viewer
 
+from ocp_viewer.drawing import DRAWING_SAMPLES, Drawing, encode_items
 from ocp_viewer.mechanism import (
     TABLE_SAMPLES,
     check_mechanism,
@@ -262,11 +263,13 @@ def _is_live(value) -> bool:
     )
 
 
-def _table(spec, mechanism, what, numbers) -> tuple[dict, Any]:
+def _table(spec, mechanism, what, numbers, convert=None, samples_by_count=TABLE_SAMPLES) -> tuple[dict, Any]:
     """A live function of joints as a table over their limits (as a follower's), and its value as built.
 
     `numbers`: the values are numbers, read between the samples; else texts,
-    read at the nearest one.
+    read at the nearest one. `convert`: what makes a value of the function's
+    result instead (a drawing's items, as the page draws them); its table
+    has `frames`, not `values`.
     """
     names, function = _joints_of(spec, what)
     joints = {j["name"]: j for j in (mechanism or {}).get("joints", [])}
@@ -286,11 +289,13 @@ def _table(spec, mechanism, what, numbers) -> tuple[dict, Any]:
         except Exception as error:
             given = ", ".join(f"{n}={v:g}" for n, v in zip(names, values))
             raise ValueError(f"{what}: its function failed at {given}: {error!r}") from error
+        if convert is not None:
+            return convert(value)
         if numbers:
             return round(float(value), 6)
         return str(value)
 
-    samples = TABLE_SAMPLES[len(names)]
+    samples = samples_by_count[len(names)]
     axes = [[lo, hi, 1 if lo == hi else samples] for lo, hi in (j["limits"] for j in leaders)]
     grids = [[lo + (hi - lo) * i / max(n - 1, 1) for i in range(n)] for lo, hi, n in axes]
     import itertools
@@ -298,9 +303,32 @@ def _table(spec, mechanism, what, numbers) -> tuple[dict, Any]:
     table = {
         "joints": names,
         "axes": axes,
-        "values": [value_at(*point) for point in itertools.product(*grids)],
+        "frames" if convert is not None else "values": [value_at(*point) for point in itertools.product(*grids)],
     }
     return table, value_at(*(j["at"] for j in leaders))
+
+
+def _drawing(d, mechanism=None) -> dict:
+    """A Drawing as the page draws it: its items in model points, and a table of them when they follow joints."""
+    if not isinstance(d, Drawing):
+        raise TypeError(f"drawings: each is an ocp_viewer.Drawing(plane, items), not {d!r}")
+    default = {"color": _color(d.color), "width": float(d.width)}
+
+    def encode(items):
+        return encode_items(items, d.plane, default)
+
+    out: dict[str, Any] = {}
+    if _is_live(d.items):
+        out["table"], out["items"] = _table(
+            d.items, mechanism, "Drawing with live items", numbers=False, convert=encode,
+            samples_by_count=DRAWING_SAMPLES,
+        )
+    else:
+        out["items"] = encode(d.items)
+    on = _on(d.on, "Drawing")
+    if on is not None:
+        out[ON] = on
+    return out
 
 
 def _label(lb, mechanism=None) -> dict:
@@ -616,7 +644,15 @@ def _hud(h, mechanism=None) -> dict:
 
 
 def encode_annotations(
-    dims=None, labels=None, highlight=None, caption=None, scale_bar=None, text_scale=None, hud=None, mechanism=None
+    dims=None,
+    labels=None,
+    highlight=None,
+    caption=None,
+    scale_bar=None,
+    text_scale=None,
+    hud=None,
+    mechanism=None,
+    drawings=None,
 ) -> dict | None:
     """The `annotations` entry of a model, or None when there is nothing to draw.
 
@@ -630,6 +666,10 @@ def encode_annotations(
         out["labels"] = [_label(lb, mechanism) for lb in _entries(labels, Label)]
     if hud:
         out["hud"] = [_hud(h, mechanism) for h in (hud if isinstance(hud, (list, tuple)) else [hud])]
+    if drawings:
+        out["drawings"] = [
+            _drawing(d, mechanism) for d in (drawings if isinstance(drawings, (list, tuple)) else [drawings])
+        ]
     if highlight is not None:
         edges, faces = [], []
         for h in _entries(highlight, Highlight):
@@ -675,7 +715,13 @@ def resolve_attachments(shapes: dict, annotations: dict, mechanism: dict | None 
         return found[0]
 
     out = dict(annotations)
-    for key, what in (("labels", "label"), ("edges", "highlight"), ("faces", "highlight"), ("hud", "hud")):
+    for key, what in (
+        ("labels", "label"),
+        ("edges", "highlight"),
+        ("faces", "highlight"),
+        ("hud", "hud"),
+        ("drawings", "drawing"),
+    ):
         entries = []
         for entry in annotations.get(key) or []:
             entry = dict(entry)
@@ -726,7 +772,7 @@ def _is_point(p) -> bool:
 
 # ------------------------------------------------------------- the show hook
 
-ANNOTATION_KEYWORDS = ("dims", "labels", "highlight", "caption", "scale_bar", "text_scale", "hud")
+ANNOTATION_KEYWORDS = ("dims", "labels", "highlight", "caption", "scale_bar", "text_scale", "hud", "drawings")
 
 _ANNOTATION_DOC = """
 Annotations (ocp_viewer), drawn over the model and carried by screenshots:
@@ -747,6 +793,9 @@ Annotations (ocp_viewer), drawn over the model and carried by screenshots:
     hud:        Pictures and texts pinned to the view, not the model: [Hud(image or text=,
                 corner, width, at, on, cursor)]; image a matplotlib Figure, SVG or PNG;
                 cursor="pitch" marks the joint's value on a plot as its slider moves
+    drawings:   2D drawings on a plane of the model, over the 3D view: [Drawing(plane,
+                [Line, Polyline, Arrow, Distance, Circle, Arc, Angle, CentreMark, Text,
+                Hatch], on)]; items in the plane's (u, v), or a function of joints
     caption:    A text in the top left corner
     scale_bar:  Draw a scale bar in the bottom left corner (default False)
     text_scale: Factor on the size of all annotation texts (default 1.0)
@@ -910,6 +959,7 @@ def with_annotations(viewer):
         scale_bar=None,
         text_scale=None,
         hud=None,
+        drawings=None,
         scene=None,
         project=None,
         new_version=False,
@@ -937,7 +987,7 @@ def with_annotations(viewer):
         if mechanism is not None and isinstance(pose, str):
             _check_saved_pose(mechanism, project, scene, kwargs.get("port"))
         viewer._annotations = encode_annotations(
-            dims, labels, highlight, caption, scale_bar, text_scale, hud, mechanism
+            dims, labels, highlight, caption, scale_bar, text_scale, hud, mechanism, drawings
         )
         viewer._scene = scene
         viewer._project = project
