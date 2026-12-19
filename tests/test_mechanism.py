@@ -91,6 +91,7 @@ def test_the_mechanism_travels_on_the_root_in_the_spec_s_shape():
                 "parts": ["/Group/pitch stage/yoke", "/Group/pitch stage/pitch drum"],
                 "follows": None,
                 "drag_with": None,
+                "drag_as": None,
                 "note": None,
             },
             {
@@ -105,6 +106,7 @@ def test_the_mechanism_travels_on_the_root_in_the_spec_s_shape():
                 "parts": ["/Group/head"],
                 "follows": None,
                 "drag_with": None,
+                "drag_as": None,
                 "note": None,
             },
         ],
@@ -143,6 +145,13 @@ def _slides(**overrides):
         Joint("x", parts="base", axis=(1, 0, 0), origin=None, at=0, limits=(-10, 10), kind="prismatic"),
         Joint("height", at=0, limits=(-10, 10), **height),
     ]
+
+
+def test_a_flip_dragged_as_the_slides_that_carry_it():
+    flip = Joint("flip", parent="height", parts="cable", axis=(0, 0, 1), origin=(0, 0, 0), at=0, limits=(0, 180),
+                 drag_as="height")
+    by_name = {joint["name"]: joint for joint in _mechanism(joints=[*_slides(), flip])["joints"]}
+    assert by_name["flip"]["drag_as"] == "height"
 
 
 def test_a_slide_dragged_with_its_parent_names_it():
@@ -223,6 +232,8 @@ def test_show_s_signature_lists_the_keywords():
         ({"joints": _slides(parent=None)}, "drag_with names its parent joint"),
         ({"joints": _slides(kind="revolute", origin=(0, 0, 0))}, "drag_with joins two prismatic joints"),
         ({"joints": _slides(axis=(2, 0, 0))}, "not parallel to 'x'"),
+        ({"joints": [*_slides(), Joint("flip", parts="cable", axis=(0, 0, 1), origin=(0, 0, 0), at=0, limits=(0, 1),
+                                       drag_as="height")]}, "drag_as names one of its ancestor joints"),
     ],
 )
 def test_a_mistake_raises_naming_it(kwargs, message):

@@ -23,7 +23,7 @@ What travels to the page is `mechanism` on the root of the shapes tree, next to
 leaves it names:
 
     {"joints": [{"name", "kind", "parent", "axis", "origin", "at", "limits",
-                 "limit_notes", "parts", "follows", "drag_with", "note"}, ...],
+                 "limit_notes", "parts", "follows", "drag_with", "drag_as", "note"}, ...],
      "poses": [{"name", "values", "note"}, ...],
      "pose_dependent": [path, ...],
      "pose": name | {joint: value} | null}
@@ -94,6 +94,9 @@ class Joint:
       another axis: dragging this joint's parts moves both, the grabbed point
       following the mouse in the plane of the two axes (its handle still moves
       this joint alone).
+    - `drag_as="y"`: a press on this joint's parts drags (and selects) the
+      ancestor joint `y` instead, e.g. a flip turned only from its handle,
+      its parts pulled as the slides that carry it.
     """
 
     name: str
@@ -108,6 +111,7 @@ class Joint:
     follows: Any = None
     note: str | None = None
     drag_with: str | None = None
+    drag_as: str | None = None
 
 
 @dataclass
@@ -226,6 +230,7 @@ def _joint(joint) -> dict:
         "parts": _globs(joint.parts, f"{where}: parts"),
         "follows": follows,
         "drag_with": _optional_text(joint.drag_with, f"{where}: drag_with"),
+        "drag_as": _optional_text(joint.drag_as, f"{where}: drag_as"),
         "note": _optional_text(joint.note, f"{where}: note"),
     }
 
@@ -294,6 +299,17 @@ def check_mechanism(joints, poses=None, pose=None, pose_dependent=None) -> dict 
                 raise ValueError(
                     f"{where} follows {leader['name']!r}, which follows another joint itself; follow a joint with a slider"
                 )
+    for entry in entries:
+        proxy = entry["drag_as"]
+        if proxy is None:
+            continue
+        ancestors, ancestor = set(), entry["parent"]
+        while ancestor is not None and ancestor != proxy and ancestor not in ancestors:
+            ancestors.add(ancestor)
+            ancestor = by_name[ancestor]["parent"]
+        if ancestor != proxy:
+            where = f"joint {entry['name']!r}"
+            raise ValueError(f"{where}: drag_as names one of its ancestor joints, not {proxy!r}")
     for entry in entries:
         partner_name = entry["drag_with"]
         if partner_name is None:

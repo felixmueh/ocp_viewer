@@ -855,3 +855,8 @@ def renderer_gizmos(page, joints):
 def test_a_slide_dragged_with_its_parent_tells_the_renderer(gimbal):
     _r, page = gimbal
     assert renderer_gizmos(page, _slides())["height"]["dragWith"] == "x"
+
+
+def test_a_joint_dragged_as_an_ancestor_tells_the_renderer(gimbal):
+    _r, page = gimbal
+    assert renderer_gizmos(page, _slides(drag_as="height"))["flip"]["dragAs"] == "height"
