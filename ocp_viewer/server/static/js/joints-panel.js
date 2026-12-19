@@ -39,6 +39,15 @@
  * configurations, and the `tabs` message that says so comes after the model.
  * The name is then held until the next `tabs` message (screenshots wait
  * meanwhile, `whenSettled`), and dropped with a notice if it is still unknown.
+ *
+ * **The lock** (ticket 05). Locked, the default, the view behaves as without
+ * joints: clicks pick and select. Unlocked (the header's button, or J), the
+ * renderer draws a gizmo on each joint and a drag on a gizmo or on a part
+ * drives its joint (three-cad-viewer `Viewer.setJointGizmos`): the panel
+ * hands over the joints as drawn now (`jointGizmos`) after every pose change
+ * and turns the values a drag asks for into poses, as the slider does. One
+ * lock for the page, not per tab: it is a way of working, not a property of
+ * a model, so it stays as Felix switches tabs or steps versions.
  */
 
 // ==============================================================================
@@ -130,6 +139,56 @@ export function isAsBuilt(mechanism, values) {
     return mechanism.joints.every((joint) => Math.abs(values[joint.name] - joint.at) <= SAME);
 }
 
+/** `point` turned by `degrees` about the unit-less `axis` through `center` (right hand, Rodrigues). */
+function turned(point, axis, center, degrees) {
+    const length = Math.hypot(...axis);
+    if (!(length > 0)) return point;
+    const [kx, ky, kz] = axis.map((a) => a / length);
+    const [vx, vy, vz] = point.map((p, i) => p - center[i]);
+    const t = (degrees * Math.PI) / 180;
+    const cos = Math.cos(t);
+    const sin = Math.sin(t);
+    const dot = kx * vx + ky * vy + kz * vz;
+    const cross = [ky * vz - kz * vy, kz * vx - kx * vz, kx * vy - ky * vx];
+    return [vx, vy, vz].map((v, i) => center[i] + v * cos + cross[i] * sin + [kx, ky, kz][i] * dot * (1 - cos));
+}
+
+/**
+ * The joints as drawn at `values`, for three-cad-viewer's `setJointGizmos`:
+ * each joint's axis and origin carried by the motions of its parent chain
+ * (the parent's first, then up to the root, as `placementOf` places parts),
+ * its value and limits, the parts it moves directly. Followers get no gizmo
+ * (`handle: false`), but their parts can still be dragged.
+ */
+export function jointGizmos(mechanism, values) {
+    const byName = new Map(mechanism.joints.map((joint) => [joint.name, joint]));
+    return mechanism.joints.map((joint) => {
+        let axis = [...joint.axis];
+        let origin = joint.origin === null ? null : [...joint.origin];
+        for (let link = byName.get(joint.parent); link !== undefined; link = byName.get(link.parent)) {
+            const delta = values[link.name] - link.at;
+            if (!(Math.abs(delta) > SAME)) continue;
+            if (link.kind === "prismatic") {
+                const length = Math.hypot(...link.axis);
+                if (origin !== null) origin = origin.map((p, i) => p + (link.axis[i] / length) * delta);
+            } else {
+                axis = turned(axis, link.axis, [0, 0, 0], delta);
+                if (origin !== null) origin = turned(origin, link.axis, link.origin, delta);
+            }
+        }
+        return {
+            name: joint.name,
+            kind: joint.kind,
+            axis,
+            origin,
+            value: values[joint.name],
+            limits: joint.limits,
+            parts: joint.parts,
+            handle: joint.follows === null
+        };
+    });
+}
+
 /** A value as the panel and Copy for agent write it: one decimal at most, plain minus. */
 export function formatValue(value) {
     return String(Number(value.toFixed(1)) || 0);
@@ -150,6 +209,8 @@ const CHECK_EVERY_MS = 80;
 // A saved name the show asked for waits this long at most for the `tabs`
 // message that may bring it, in case none comes (a lost connection).
 const PENDING_MS = 3000;
+// The key that locks and unlocks dragging joints in the view.
+const LOCK_KEY = "j";
 // The sessionStorage key the tabs' poses are kept under across a reload.
 const STORED_POSES = "ocp-viewer-joint-poses";
 
@@ -219,6 +280,11 @@ export function createJointsPanel({ element, send, getViewer }) {
     let configItems = [];
     // How many models were drawn, for tests to wait on.
     let arrivals = 0;
+    // Dragging joints in the view: off (locked) by default, one switch for
+    // the page. `dragStart` is the pose before the drag under way, which
+    // Escape puts back.
+    let unlocked = false;
+    let dragStart = null;
 
     // --------------------------------------------------------------------------
     // Configurations
@@ -291,6 +357,7 @@ export function createJointsPanel({ element, send, getViewer }) {
         for (const joint of leaders()) held[joint.name] = values[joint.name];
         const viewer = getViewer();
         if (typeof viewer?.setGroupPoses === "function") viewer.setGroupPoses(placementOf(mechanism, values));
+        showGizmos();
         ghost(!isAsBuilt(mechanism, values));
         scheduleCheck();
         update();
@@ -370,6 +437,68 @@ export function createJointsPanel({ element, send, getViewer }) {
         next();
         render();
     }
+
+    // --------------------------------------------------------------------------
+    // Dragging joints in the view
+    // --------------------------------------------------------------------------
+
+    // What a drag in the view tells the panel (three-cad-viewer
+    // `setJointGizmos`). A drag is a user's change like a slider move: it
+    // ends a glide or Play, and the collision check and ghosting follow.
+    const dragCallbacks = {
+        onDragStart() {
+            if (playing) stopPlay();
+            stopGlide();
+            dragStart = Object.fromEntries(leaders().map((joint) => [joint.name, values[joint.name]]));
+            render();
+        },
+        onDrag(name, value) {
+            const joint = mechanism?.joints.find((entry) => entry.name === name);
+            if (joint === undefined) return;
+            if (joint.follows === null) return userSets(joint, value);
+            // A follower's part: drive its leader so that the follower lands
+            // on `value` (follower − at = ratio × (leader − leader's at)).
+            const leader = mechanism.joints.find((entry) => entry.name === joint.follows.joint);
+            if (leader === undefined || joint.follows.ratio === 0) return;
+            userSets(leader, leader.at + (value - joint.at) / joint.follows.ratio);
+        },
+        onDragEnd(name, cancelled) {
+            // The viewer has asked for the value from before already; for a
+            // follower's leader that is exact only without clamping, so the
+            // pose before the drag is put back as a whole.
+            if (cancelled && dragStart !== null && mechanism !== null) pose(dragStart);
+            dragStart = null;
+        }
+    };
+
+    /** Hand the renderer the joints as drawn now, while unlocked; nothing to do while locked. */
+    function showGizmos() {
+        const viewer = getViewer();
+        if (!unlocked || mechanism === null || typeof viewer?.setJointGizmos !== "function") return;
+        viewer.setJointGizmos(jointGizmos(mechanism, values), dragCallbacks);
+    }
+
+    function setUnlocked(flag) {
+        unlocked = flag;
+        if (unlocked) showGizmos();
+        else getViewer()?.setJointGizmos?.(null);
+        render();
+    }
+
+    // J locks and unlocks, while a model with joints is on screen and no text
+    // field (a name being typed, the tab strip's rename) has the keys.
+    document.addEventListener("keydown", (event) => {
+        if (event.key !== LOCK_KEY || event.ctrlKey || event.metaKey || event.altKey) return;
+        const target = event.target;
+        const typing =
+            target instanceof HTMLElement &&
+            (target.isContentEditable ||
+                target instanceof HTMLTextAreaElement ||
+                (target instanceof HTMLInputElement && !["button", "checkbox", "range", "radio"].includes(target.type)));
+        if (typing || mechanism === null) return;
+        event.preventDefault();
+        setUnlocked(!unlocked);
+    });
 
     // --------------------------------------------------------------------------
     // Collisions
@@ -652,6 +781,24 @@ export function createJointsPanel({ element, send, getViewer }) {
             header.append(make("span", "ocp-joints-paused", `paused: ${pausedBy}`));
             header.title = "The poses step aside while explode, the model's animation or the compare moves run";
         }
+        const tools = make("span", "ocp-joints-tools");
+        if (unlocked) {
+            // Reserved for ticket 06: the grabbed point follows the mouse.
+            const ik = button("ocp-joints-ik", "IK", "IK, the grabbed point follows the mouse: not yet (ticket 06)", () => {});
+            ik.disabled = true;
+            tools.append(ik);
+        }
+        const lock = button(
+            "ocp-joints-lock",
+            unlocked ? "\u25cb unlocked" : "\u25cf locked",
+            unlocked
+                ? `Lock (${LOCK_KEY.toUpperCase()}): clicks pick and select again`
+                : `Unlock (${LOCK_KEY.toUpperCase()}): gizmos on the joints; drag them, or the parts, to move the joints`,
+            () => setUnlocked(!unlocked)
+        );
+        lock.classList.toggle("ocp-joints-on", unlocked);
+        tools.append(lock);
+        header.append(tools);
         element.append(header);
         if (collapsed) return;
 
@@ -756,6 +903,9 @@ export function createJointsPanel({ element, send, getViewer }) {
         tabId = mechanism === null ? null : tabIdOf(shapes);
         if (mechanism === null) {
             held = null;
+            dragStart = null;
+            // clear() took the gizmos already; say so in case it did not.
+            if (unlocked) getViewer()?.setJointGizmos?.(null);
             render();
             return;
         }
@@ -869,9 +1019,10 @@ export function createJointsPanel({ element, send, getViewer }) {
             ghosted,
             pausedBy,
             playing,
-            arrivals
+            arrivals,
+            unlocked
         };
     }
 
-    return { modelArrived, handleTabs, whenSettled, copyPoseFrom, agentSuffix, state };
+    return { modelArrived, handleTabs, whenSettled, copyPoseFrom, agentSuffix, setUnlocked, state };
 }

@@ -69,6 +69,23 @@
     font-weight: 600;
 }
 
+/* The lock (dragging joints in the view) and the IK button kept for later, at the header's right. */
+.ocp-joints-tools {
+    display: flex;
+    gap: 4px;
+    margin-left: auto;
+}
+
+#ocp_joints .ocp-joints-lock {
+    border-color: var(--ocp-joints-border);
+}
+
+#ocp_joints button:disabled {
+    color: var(--ocp-joints-muted);
+    cursor: default;
+    background: none;
+}
+
 .ocp-joints-paused {
     color: var(--ocp-joints-muted);
     font-style: italic;

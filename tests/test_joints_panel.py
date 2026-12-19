@@ -153,6 +153,7 @@ def test_the_panel_lists_the_joints_child_indented_and_the_follower_read_only(gi
     assert rows == [
         ["pitch", "0px", True, "-60° beam × pillarcable wrap 60°"],
         ["yaw", "14px", True, "-120°120°"],
+        ["shade", "28px", True, "-4mm necklamp's end 8mm"],
         ["idler", "0px", False, None],
     ]
     assert state(page)["current"] == "as built"
@@ -209,7 +210,7 @@ def test_a_configuration_click_glides_there(gimbal):
     # A glide, not a jump: on its way first.
     assert state(page)["values"]["pitch"] < 35
     wait_for(page, "state().values.pitch === 35")
-    assert state(page)["values"] == {"pitch": 35, "yaw": 45, "idler": -70}
+    assert state(page)["values"] == {"pitch": 35, "yaw": 45, "shade": 0, "idler": -70}
     assert ["reach", False, True] in configurations(page)
     click_configuration(page, "as built")
     wait_for(page, "(viewer().getGroupPoses() ?? []).length === 0")
@@ -235,7 +236,7 @@ def test_a_saved_configuration_comes_back_after_a_reload(gimbal):
     field.press("Enter")
     wait_for(page, 'document.querySelector("#ocp_joints .ocp-config-saved") !== null')
     assert ["too close", True, True] in configurations(page)
-    assert r.viewer.tabs.get(GIMBAL).saved_poses[0]["values"] == {"pitch": 42.5, "yaw": 0.0}
+    assert r.viewer.tabs.get(GIMBAL).saved_poses[0]["values"] == {"pitch": 42.5, "yaw": 0.0, "shade": 0.0}
 
     page.reload()
     wait_for(page, 'state().tab !== null && document.querySelector("#ocp_joints .ocp-config-saved") !== null')
@@ -296,7 +297,7 @@ def test_the_pose_is_kept_across_a_version_step_and_a_shows_pose_wins(gimbal):
     )
     wait_for(page, "state().arrivals === 3")
     assert r.viewer.tabs.get(GIMBAL).version_index == 0
-    assert state(page)["values"] == {"pitch": 30, "yaw": 15, "idler": -60}
+    assert state(page)["values"] == {"pitch": 30, "yaw": 15, "shade": 0, "idler": -60}
     assert moves(page)["/Group/pitch arm/beam"] == [(30, [0, 0, 0])]
     # Back to the newest version (a show while Felix looks back is kept, not
     # drawn), then a new show that asks for a pose: it wins over the pose kept.
@@ -380,10 +381,10 @@ def test_copy_for_agent_gains_the_pose_when_not_as_built(gimbal):
 
     assert " | pose" not in copied()
     slide(page, "pitch", 12.5)
-    assert copied().endswith(" | pose: pitch=12.5 yaw=0")
+    assert copied().endswith(" | pose: pitch=12.5 yaw=0 shade=0")
     click_configuration(page, "reach")
     wait_for(page, 'state().current === "reach"')
-    assert copied().endswith(' | pose "reach": pitch=35 yaw=45')
+    assert copied().endswith(' | pose "reach": pitch=35 yaw=45 shade=0')
 
 
 def test_a_page_that_opens_draws_the_shows_pose_at_once(standalone, browser):
@@ -395,7 +396,7 @@ def test_a_page_that_opens_draws_the_shows_pose_at_once(standalone, browser):
     page.goto(r.http + "/viewer?tabs=0")
     wait_for(page, "state().tab !== null")
     # Applied with the model, not glided to: a screenshot right after sees it.
-    assert state(page)["values"] == {"pitch": 35, "yaw": 45, "idler": -70}
+    assert state(page)["values"] == {"pitch": 35, "yaw": 45, "shade": 0, "idler": -70}
     assert moves(page)["/Group/pitch arm/beam"] == [(35, [0, 0, 0])]
     context.close()
 
@@ -545,7 +546,7 @@ def test_ctrl_click_on_a_tab_copies_its_pose_and_view_onto_the_tab_on_screen(gim
 
     page.locator("#ocp_tabs .ocp-tab", has_text="gimbal").click(modifiers=["ControlOrMeta"])
     wait_for(page, "state().values.pitch === 20")
-    assert state(page)["values"] == {"pitch": 20, "yaw": 15, "idler": -40}, "clamped, follower recomputed"
+    assert state(page)["values"] == {"pitch": 20, "yaw": 15, "shade": 0, "idler": -40}, "clamped, follower recomputed"
     assert same_camera(camera(page), gimbal_view)
     assert notice(page) == 'pose and view from "joints-demo: gimbal"'
     assert r.viewer.tabs.active == OTHER, "no switch"
@@ -590,3 +591,155 @@ def test_shift_click_still_pins_a_tab_for_compare(gimbal):
     r.wait(lambda viewer: viewer.tabs.pin_letter(GIMBAL) == "B")
     assert r.viewer.tabs.active == OTHER
     page.wait_for_selector("#ocp_tabs .ocp-tab-pin")
+
+
+# ==============================================================================
+# The lock: gizmos on the joints, dragging joints in the view (ticket 05)
+# ==============================================================================
+
+
+def handles(page):
+    """{joint: {"handle": [x, y] | None, "anchor": [x, y] | None}} in page coordinates (three-cad-viewer `jointGizmoHandles`)."""
+    found = page.evaluate("window.ocpViewerPage.viewer().jointGizmoHandles()")
+    return {entry["name"]: entry for entry in found}
+
+
+def unlock(page):
+    page.locator("#ocp_joints .ocp-joints-lock").click()
+    wait_for(page, "state().unlocked && viewer().getJointGizmos() !== null")
+
+
+def drag(page, start, moves, release=True):
+    """Press the left button at `start`, move by each (dx, dy) in turn (from `start`), release."""
+    x, y = start
+    page.mouse.move(x, y)
+    page.mouse.down()
+    for dx, dy in moves:
+        page.mouse.move(x + dx, y + dy, steps=4)
+    if release:
+        page.mouse.up()
+
+
+def slider_value(page, joint):
+    return page.evaluate(
+        """(joint) => [...document.querySelectorAll("#ocp_joints .ocp-joint")]
+            .find((row) => row.querySelector(".ocp-joint-name").textContent === joint)
+            .querySelector(".ocp-joint-slider").value""",
+        joint,
+    )
+
+
+def camera_position(page):
+    return page.evaluate("window.ocpViewerPage.viewer().getCameraPosition()")
+
+
+def status_line(page):
+    return page.evaluate("window.ocpViewerPage.viewer().display.statusLine.textContent")
+
+
+def test_locked_by_default_the_lock_and_j_show_and_hide_the_gizmos(gimbal):
+    _r, page = gimbal
+    assert state(page)["unlocked"] is False
+    assert page.evaluate("window.ocpViewerPage.viewer().getJointGizmos()") is None
+    unlock(page)
+    gizmos = page.evaluate("window.ocpViewerPage.viewer().getJointGizmos()")
+    assert {gizmo["name"]: gizmo["handle"] for gizmo in gizmos} == {
+        "pitch": True,
+        "yaw": True,
+        "shade": True,
+        "idler": False,  # a follower: no gizmo, but its parts can be dragged
+    }
+    # The IK button is there, kept for ticket 06, and off.
+    assert page.locator("#ocp_joints .ocp-joints-ik").is_disabled()
+    page.keyboard.press("j")
+    wait_for(page, "!state().unlocked && viewer().getJointGizmos() === null")
+    page.keyboard.press("j")
+    wait_for(page, "state().unlocked")
+
+
+def test_a_childs_gizmo_turns_with_its_parent(gimbal):
+    _r, page = gimbal
+    unlock(page)
+    yaw = lambda: next(g for g in page.evaluate("window.ocpViewerPage.viewer().getJointGizmos()") if g["name"] == "yaw")
+    assert [round(a, 6) for a in yaw()["axis"]] == [0, 0, 1]
+    slide(page, "pitch", 90 - 30)  # the slider clamps to 60
+    axis = yaw()["axis"]
+    # Turned by 60° about +y: (0, 0, 1) → (sin 60°, 0, cos 60°).
+    assert [round(a, 4) for a in axis] == [0.866, 0, 0.5]
+
+
+def test_dragging_a_gizmo_turns_its_joint_and_the_slider_follows(gimbal):
+    _r, page = gimbal
+    unlock(page)
+    before = camera_position(page)
+    drag(page, handles(page)["pitch"]["handle"], [(20, 20), (40, 50)])
+    pitch = state(page)["values"]["pitch"]
+    assert pitch != 0 and -60 <= pitch <= 60
+    assert float(slider_value(page, "pitch")) == pytest.approx(pitch, abs=0.5)
+    assert state(page)["values"]["idler"] == pytest.approx(-2 * pitch)
+    assert moves(page)["/Group/pitch arm/beam"][0][0] == pytest.approx(pitch, abs=1e-4)
+    assert camera_position(page) == before, "the camera did not orbit"
+
+
+def test_dragging_a_part_drives_its_own_joint_clamped_to_the_limits(gimbal):
+    _r, page = gimbal
+    unlock(page)
+    # The shade, on a prismatic joint under yaw under pitch: dragged far either
+    # way, it stops at its limits.
+    drag(page, handles(page)["shade"]["anchor"], [(150, 60), (400, 160)])
+    first = state(page)["values"]["shade"]
+    drag(page, handles(page)["shade"]["anchor"], [(-150, -60), (-400, -160)])
+    second = state(page)["values"]["shade"]
+    assert {first, second} == {-4, 8}
+    assert state(page)["values"]["pitch"] == 0 and state(page)["values"]["yaw"] == 0, "only its own joint"
+    # The pitch arm (a revolute joint), grabbed on the beam.
+    drag(page, handles(page)["pitch"]["anchor"], [(0, 40), (0, 90)])
+    assert state(page)["values"]["pitch"] != 0
+    assert state(page)["values"]["shade"] == second
+
+
+def test_dragging_a_followers_part_drives_its_leader(gimbal):
+    _r, page = gimbal
+    unlock(page)
+    drag(page, handles(page)["idler"]["anchor"], [(0, 30), (0, 60)])
+    values = state(page)["values"]
+    assert values["pitch"] != 0
+    assert values["idler"] == pytest.approx(-2 * values["pitch"])
+
+
+def test_escape_during_a_drag_puts_the_pose_back(gimbal):
+    _r, page = gimbal
+    slide(page, "pitch", 20)
+    unlock(page)
+    drag(page, handles(page)["pitch"]["handle"], [(30, 30), (60, 60)], release=False)
+    assert state(page)["values"]["pitch"] != 20
+    page.keyboard.press("Escape")
+    assert state(page)["values"]["pitch"] == 20
+    page.mouse.move(10, 10)
+    page.mouse.up()
+    assert state(page)["values"]["pitch"] == 20
+
+
+def test_locking_gives_the_view_back_to_the_camera_and_the_picking(gimbal):
+    _r, page = gimbal
+    unlock(page)
+    beam = handles(page)["pitch"]["anchor"]
+    page.locator("#ocp_joints .ocp-joints-lock").click()
+    wait_for(page, "!state().unlocked && viewer().getJointGizmos() === null")
+    assert page.evaluate("window.ocpViewerPage.viewer().jointGizmoHandles()") == []
+    # A click on the beam picks it again: the point in the status line.
+    page.mouse.click(*beam)
+    page.wait_for_function("window.ocpViewerPage.viewer().display.statusLine.textContent.startsWith('Point')")
+    # And a drag on it orbits, the joint stays.
+    before = camera_position(page)
+    drag(page, beam, [(40, 30), (80, 60)])
+    assert camera_position(page) != before
+    assert state(page)["values"]["pitch"] == 0
+
+
+def test_unlocked_a_click_on_a_part_does_not_pick(gimbal):
+    _r, page = gimbal
+    unlock(page)
+    page.mouse.click(*handles(page)["pitch"]["anchor"])
+    page.wait_for_timeout(200)
+    assert not status_line(page).startswith("Point")

@@ -5,7 +5,8 @@
 A fixed base with a pillar; a pitch arm on the pillar (`pitch`), a lamp head
 under the arm's tip that turns on it (`yaw`, a child of `pitch`), an idler
 on the pillar geared to the arm at -2:1 (`idler`, a follower without a slider
-of its own), and a cable from the base to the arm that is right only as built
+of its own), a shade that slides along the top of the lamp (`shade`, a
+prismatic joint, a child of `yaw`), and a cable from the base to the arm that is right only as built
 (`pose_dependent`). The agent's limit for lowering the arm is too generous on
 purpose: past about 40 degrees the lamp runs into the base plate, which the
 collisions toggle shows and lists.
@@ -57,8 +58,11 @@ def gimbal(head_length=40):
             named(Pos(0, -21, 62) * Box(4, 6, 8), "idler tab", "#50a050"),
         ],
     )
+    # On the lamp's top, 0.5 mm clear of it (faces flush across two joints
+    # read as colliding, see SESSION.md), sliding along the lamp.
+    shade = named(Pos(76, 0, 71.5) * Box(14, 16, 3), "shade", "#c8c8c8")
     cable = named(Pos(-15, 0, 50) * Cylinder(1.5, 80), "cable", "#202020")
-    return [base, pillar, arm, head, idler, cable]
+    return [base, pillar, arm, head, idler, shade, cable]
 
 
 JOINTS = [
@@ -73,6 +77,17 @@ JOINTS = [
         note="the arm on the pillar",
     ),
     Joint("yaw", parent="pitch", parts=["head"], axis=(0, 0, 1), origin=(55, 0, 0), at=0, limits=(-120, 120)),
+    Joint(
+        "shade",
+        kind="prismatic",
+        parent="yaw",
+        parts=["shade"],
+        axis=(1, 0, 0),
+        origin=None,
+        at=0,
+        limits=(-4, 8),
+        limit_notes=("neck", "lamp's end"),
+    ),
     Joint(
         "idler",
         parts=["idler"],
