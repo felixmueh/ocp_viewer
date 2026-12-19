@@ -27,7 +27,9 @@
  * clamped to the new limits, so stepping versions keeps the head where Felix
  * put it. A tab switch never carries a pose over (Felix, 2026-12-19: poses
  * synced between tabs by default are weird); the tab switched to gets back
- * its own. Joints the tab has no value for start at `at`. A Ctrl+click on a
+ * its own. Joints the tab has no value for start at `at`, and so does a
+ * joint whose `at` differs from the tab's model before: the script moved it
+ * (a watcher adopted where Felix left it, or reset it for a choice). A Ctrl+click on a
  * tab in the strip copies that tab's pose onto the tab on screen
  * (`copyPoseFrom`), with its camera (viewer.html).
  *
@@ -315,6 +317,9 @@ export function createJointsPanel({ element, send, getViewer }) {
     // models; a tab not in it has not been drawn by this page (the show's
     // `pose=` wins then). `held` is the tab on screen's, null without one.
     const heldByTab = storedPoses();
+    // Each tab's joints as its last model was built (name -> `at`), to tell
+    // a rebuild that moved a joint (modelArrived). Not kept across a reload.
+    const builtByTab = new Map();
     let held = null;
     window.addEventListener("pagehide", () => {
         try {
@@ -1202,6 +1207,18 @@ export function createJointsPanel({ element, send, getViewer }) {
             render();
         });
         const known = heldByTab.get(tabId);
+        // A joint the model was rebuilt with another `at` for takes it: the
+        // script that builds the model moved it (it adopted where Felix
+        // left it, rounded, or gave it another start for a choice), and the
+        // value kept from the build before would pose it off as built.
+        const builtBefore = builtByTab.get(tabId);
+        if (known !== undefined && builtBefore !== undefined) {
+            for (const joint of mechanism.joints) {
+                const before = builtBefore[joint.name];
+                if (before !== undefined && Math.abs(joint.at - before) > SAME) delete known[joint.name];
+            }
+        }
+        builtByTab.set(tabId, Object.fromEntries(mechanism.joints.map((joint) => [joint.name, joint.at])));
         let start = known ?? {};
         const asked = mechanism.pose ?? null;
         if (asked !== null && (!replay || known === undefined)) {

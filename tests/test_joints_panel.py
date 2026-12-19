@@ -407,6 +407,17 @@ def test_a_new_show_without_a_pose_keeps_the_pose_clamped_to_the_new_limits(gimb
     wait_for(page, "state().values.pitch === 50")
 
 
+def test_a_joint_rebuilt_with_another_at_takes_it_and_the_others_keep_their_pose(gimbal):
+    """A script that rebuilds for where the joints were left (or for a choice) moves `at`: the kept value is stale."""
+    r, page = gimbal
+    slide(page, "pitch", 30)
+    slide(page, "yaw", 20)
+    moved = dataclasses.replace(demo.JOINTS[0], at=12)
+    assert moved.name == "pitch"
+    show(r, joints=[moved, *demo.JOINTS[1:]], poses=[])
+    wait_for(page, "state().values.pitch === 12 && state().values.yaw === 20")
+
+
 def test_a_saved_name_the_page_does_not_know_yet_waits_for_the_strip(gimbal):
     """A show into a closed tab's name takes over its saved poses; the strip saying so comes after the model."""
     _r, page = gimbal
