@@ -168,35 +168,50 @@ def test_a_project_returns_to_its_last_tab_and_offers_its_newest_before_that(sta
         assert project(tabs, "trolley")["tab"] == TROLLEY_MAIN
 
 
-def test_the_camera_is_kept_within_a_project_and_restored_per_project(standalone):
+def test_the_camera_is_restored_per_tab_within_a_project_and_across_projects(standalone):
     r = standalone()
     with r.browser() as page:
         r.python("D", model("A", scene="main", project="lamp"))
-        r.python("D", model("B", scene="option B", project="lamp"))
+        r.python("D", model("B", scene="option B", project="lamp", position=[7, 7, 7]))
         r.python("D", model("T", scene="main", project="trolley", position=[5, 5, 5]))
         next_scene(page), next_scene(page)
         report_camera(r, page, CAMERA_1)
 
         select(page, LAMP_MAIN)
         within = next_scene(page)
-        assert within["config"]["resetCamera"] == "keep", "flipping versions keeps the camera"
-        assert "position" not in within["config"]
+        assert within["config"]["resetCamera"] != "keep", "option B's camera stays with option B"
+        assert "position" not in within["config"], "main was never left: the camera its show asked for"
+        report_camera(r, page, CAMERA_2)
 
         select(page, TROLLEY_MAIN)
         first_visit = next_scene(page)
-        assert first_visit["config"]["resetCamera"] == "reset", "a project not seen before gets its fitted view"
+        assert first_visit["config"]["resetCamera"] == "reset", "a tab not seen before gets its fitted view"
         assert first_visit["config"]["position"] == [5, 5, 5], "with the camera its show asked for"
-        report_camera(r, page, CAMERA_2)
 
         select(page, LAMP_B)
         back = next_scene(page)
         assert part_name(back) == "B"
         assert back["config"]["resetCamera"] == "reset"
-        assert {key: back["config"][key] for key in CAMERA_1} == CAMERA_1, "the camera lamp had when it was left"
+        assert {key: back["config"][key] for key in CAMERA_1} == CAMERA_1, "the camera option B had when it was left"
 
-        select(page, TROLLEY_MAIN)
+        select(page, LAMP_MAIN)
         again = next_scene(page)
-        assert {key: again["config"][key] for key in CAMERA_2} == CAMERA_2
+        assert {key: again["config"][key] for key in CAMERA_2} == CAMERA_2, "and main its own"
+
+
+def test_closing_the_tab_on_screen_restores_the_camera_of_the_tab_that_takes_its_place(standalone):
+    r = standalone()
+    with r.browser() as page:
+        r.python("D", model("A", scene="main", project="lamp"))
+        next_scene(page)
+        report_camera(r, page, CAMERA_1)
+        r.python("D", model("B", scene="option B", project="lamp"))
+        next_scene(page)
+        report_camera(r, page, CAMERA_2)
+        close(page, LAMP_B)
+        back = next_scene(page)
+        assert part_name(back) == "A"
+        assert {key: back["config"][key] for key in CAMERA_1} == CAMERA_1, "main's camera when option B's show left it"
 
 
 def test_closing_the_tab_on_screen_prefers_a_tab_of_its_project(standalone):

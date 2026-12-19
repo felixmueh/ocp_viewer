@@ -211,8 +211,49 @@ limitations under the License.
             const tabStrip = createTabStrip({
                 element: tabsElement,
                 send: (message) => comms.sendStatus(message),
-                onResize: () => page.resize()
+                onResize: () => page.resize(),
+                onCopy: (tab) => copyFromTab(tab)
             });
+
+            // Ctrl+click on a tab: its pose and its camera onto the tab on
+            // screen, which stays on screen. Each tab keeps its own pose
+            // (js/joints-panel.js) and camera (server/tabs.py) otherwise; the
+            // strip carries the camera each tab had when it was last left,
+            // null for one never left (on screen since its show, or never on
+            // screen), whose view the page does not know. A camera is in model
+            // coordinates, so it frames the same place in another version of
+            // the model. Copied without a glide: a Ctrl+click is to line two
+            // tabs up for flipping between them.
+            function copyFromTab(tab) {
+                const name = tab.project === null ? tab.label : tab.project + ": " + tab.label;
+                const viewer = pageViewer;
+                if (tab.id === activeTabId) {
+                    tabStrip.say('"' + name + '" is the tab on screen');
+                    return;
+                }
+                const pose = joints.copyPoseFrom(tab.id);
+                const camera = tab.camera;
+                const view = camera != null && viewer !== null && viewer.ready === true;
+                if (view) {
+                    // The target first: setting it moves the camera along
+                    // with it. Then where the camera is, how it is turned,
+                    // and the zoom. Each notifies, so the page's status (and
+                    // the server's copy, for the next switch) has the camera.
+                    viewer.setCameraTarget(camera.target);
+                    viewer.setCameraPosition(camera.position, false);
+                    viewer.setCameraQuaternion(camera.quaternion);
+                    viewer.setCameraZoom(camera.zoom);
+                }
+                const copied = [pose === "copied" ? "pose" : null, view ? "view" : null].filter(Boolean);
+                const missing = [];
+                if (pose === "unknown") missing.push("no pose seen for it yet");
+                if (!view) missing.push("no view kept for it yet: visit it once");
+                // Concatenated: no template literals in this file, whose dollar signs
+                // are the server's placeholders.
+                const from = 'from "' + name + '"';
+                const said = copied.length > 0 ? copied.join(" and ") + " " + from : "nothing to copy " + from;
+                tabStrip.say(missing.length > 0 ? said + " (" + missing.join("; ") + ")" : said);
+            }
             // The compare toolbar over the bottom of the view
             // (static/js/compare-bar.js), drawn from the same `tabs` message,
             // and the compare button in the renderer's toolbar that turns it
@@ -263,7 +304,10 @@ limitations under the License.
                 send: (message) => comms.sendStatus(message)
             };
 
+            // The tab on screen, from the last `tabs` message, for Ctrl+click.
+            let activeTabId = null;
             function handleTabs(message) {
+                activeTabId = message.active ?? null;
                 if (linkNotice !== null) {
                     message.notice ??= linkNotice;
                     linkNotice = null;

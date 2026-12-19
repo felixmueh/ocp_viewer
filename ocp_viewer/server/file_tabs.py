@@ -49,7 +49,7 @@ import threading
 from pathlib import Path
 
 from . import tab_store
-from .sockets import page_camera, send_tabs, show_active
+from .sockets import comparing, page_camera, send_tabs, show_active
 from .tabs import BY_PAGE, BY_PYTHON, FILE, FileSignature, file_tab_name
 
 RECENT = 20
@@ -133,7 +133,7 @@ class FileTabs:
             tab = viewer.tabs.get(name)
             if tab is not None and not tab.scene.is_empty():
                 if by == BY_PAGE or viewer.tabs.in_project_on_screen(tab):
-                    switched, camera = viewer.tabs.select(name, page_camera(viewer))
+                    switched, camera = viewer.tabs.select(name, page_camera(viewer), comparing(viewer))
                     if switched:
                         show_active(viewer, camera)
                         send_tabs(viewer)

@@ -26,6 +26,12 @@
  * that answers, so every open page, a reload and (for file tabs) a restart show
  * the same order.
  *
+ * Ctrl+click a tab (Cmd+click on macOS, where Ctrl+click is the right
+ * click) to copy its pose and camera onto the tab on screen, without
+ * switching (`onCopy`, done by the page: viewer.html). A Ctrl+click on a
+ * project copies from the tab a click on it would select. Each tab keeps its
+ * own pose and camera otherwise (server/tabs.py, js/joints-panel.js).
+ *
  * Shift-click a tab to pin it, at the version it has on screen, into the
  * comparison (server/compare.py, js/compare-bar.js), shift-click again to
  * unpin it. A pinned tab carries its letter (B, C, ...), and its project the
@@ -40,6 +46,9 @@
  * tab's path) and Copy for agent, one line that names the tab with its
  * version, how to show into it, and its `/go` link (server/pages.py).
  */
+
+// How long the page's own notice (what a Ctrl+click copied) stays.
+const PAGE_NOTICE_MS = 4000;
 
 /** The tab's name: a file tab's absolute path, else `project: scene`, without the version. */
 export function tabName(tab) {
@@ -94,10 +103,16 @@ function copyText(text) {
  * @param element  the strip's element, above the viewer's container
  * @param send     (message) => void, a `U` status message to the server
  * @param onResize () => void, called when the strip's height changed
- * @returns {handle(message)}: takes a decoded `tabs` message
+ * @param onCopy   (tab) => void, a Ctrl+click on `tab` (an entry of the `tabs` message's `tabs`)
+ * @returns {handle(message), say(text)}: takes a decoded `tabs` message; shows a notice for a few seconds
  */
-export function createTabStrip({ element, send, onResize }) {
+export function createTabStrip({ element, send, onResize, onCopy = () => {} }) {
     let lastHeight = element.offsetHeight;
+    // The last `tabs` message, drawn again when the page's own notice comes
+    // or goes (`say`), and that notice: what a Ctrl+click copied.
+    let lastMessage = null;
+    let pageNotice = null;
+    let pageNoticeTimer = null;
     let menu = null;
     // The tab on screen, as the last `tabs` message described it, for the keys.
     let activeTab = null;
@@ -417,7 +432,24 @@ export function createTabStrip({ element, send, onResize }) {
         if (event.key === "Escape") closeMenu();
     });
 
+    /** Whether a click copies from the tab rather than selecting it: Ctrl, or Cmd on macOS. */
+    function copying(event) {
+        return event.ctrlKey || event.metaKey;
+    }
+
+    /** Show `text` in the tab row for a few seconds, over the strip's redraws. */
+    function say(text) {
+        pageNotice = text;
+        clearTimeout(pageNoticeTimer);
+        pageNoticeTimer = setTimeout(() => {
+            pageNotice = null;
+            if (lastMessage !== null) handle(lastMessage);
+        }, PAGE_NOTICE_MS);
+        if (lastMessage !== null) handle(lastMessage);
+    }
+
     function handle(message) {
+        lastMessage = message;
         element.replaceChildren();
         activeTab = message.tabs.find((tab) => tab.id === message.active) ?? null;
         closedTabs = message.closed ?? [];
@@ -431,8 +463,11 @@ export function createTabStrip({ element, send, onResize }) {
             // before itself; a drop after the last project is the end.
             const named = () => projects.filter((project) => project.id !== null).map((project) => project.id);
             for (const project of projects) {
-                const item = projectItem(project.label, () => {
-                    if (!project.active) act("select", { id: project.tab });
+                const item = projectItem(project.label, (event) => {
+                    if (copying(event)) {
+                        const tab = message.tabs.find((entry) => entry.id === project.tab);
+                        if (tab !== undefined) onCopy(tab);
+                    } else if (!project.active) act("select", { id: project.tab });
                 });
                 if (project.active) item.classList.add("ocp-project-active");
                 if (project.pin) item.append(pinBadge(project.pin));
@@ -459,7 +494,10 @@ export function createTabStrip({ element, send, onResize }) {
             const item = document.createElement("div");
             item.className = "ocp-tab" + (tab.id === message.active ? " ocp-tab-active" : "");
             if (tab.error) item.classList.add("ocp-tab-error");
-            const hint = "Shift-click: " + (tab.pin ? "unpin from the comparison" : "pin into the comparison");
+            const hint =
+                "Shift-click: " +
+                (tab.pin ? "unpin from the comparison" : "pin into the comparison") +
+                "\nCtrl+click: copy its pose and view onto the tab on screen";
             item.title = (tab.error ? `${tab.title}\n${tab.error}` : tab.title) + `\n${hint}`;
             const label = document.createElement("span");
             label.className = "ocp-tab-label";
@@ -469,7 +507,10 @@ export function createTabStrip({ element, send, onResize }) {
             if (tab.pin) item.append(pinBadge(tab.pin));
             if (tab.changed) item.append(changedDot());
             item.append(button("ocp-tab-close", "×", "Close", () => act("close", { id: tab.id })));
-            item.addEventListener("click", (event) => act(event.shiftKey ? "pin" : "select", { id: tab.id }));
+            item.addEventListener("click", (event) => {
+                if (copying(event)) onCopy(tab);
+                else act(event.shiftKey ? "pin" : "select", { id: tab.id });
+            });
             // Middle click closes, as in a browser
             item.addEventListener("auxclick", (event) => {
                 if (event.button === 1) act("close", { id: tab.id });
@@ -483,12 +524,14 @@ export function createTabStrip({ element, send, onResize }) {
             dropTarget(item, tabRow, tab.id);
             tabRow.append(item);
         }
-        if (message.notice) {
-            // Why a file did not open; gone with the next strip
+        const noticeText = message.notice || pageNotice;
+        if (noticeText) {
+            // Why a file did not open, gone with the next strip; or what a
+            // Ctrl+click copied, gone after a few seconds.
             const notice = document.createElement("span");
             notice.className = "ocp-tab-notice";
-            notice.textContent = message.notice;
-            notice.title = message.notice;
+            notice.textContent = noticeText;
+            notice.title = noticeText;
             tabRow.append(notice);
         }
         const recent = message.recent ?? [];
@@ -506,5 +549,5 @@ export function createTabStrip({ element, send, onResize }) {
         }
     }
 
-    return { handle };
+    return { handle, say };
 }

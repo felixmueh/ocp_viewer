@@ -92,7 +92,11 @@ def test_each_scene_gets_a_tab_and_the_last_show_is_on_screen(standalone):
         assert tabs["title"] == "B", "the page title names the tab, for Copy for agent"
 
 
-def test_selecting_a_tab_sends_its_model_again_with_the_camera_kept(standalone):
+# A camera the page could report, as three-cad-viewer does on every render.
+CAMERA = {"position": [10, 0, 0], "quaternion": [0, 0, 0, 1], "target": [0, 0, 0], "zoom": 1.5}
+
+
+def test_selecting_a_tab_sends_its_model_again_with_the_camera_its_show_asked_for(standalone):
     r = standalone()
     with r.browser() as page:
         r.python("D", model("box", scene="A", position=[1, 2, 3], zoom=2))
@@ -101,11 +105,27 @@ def test_selecting_a_tab_sends_its_model_again_with_the_camera_kept(standalone):
         tab_action(page, "select", "A")
         again = next_scene(page)
         assert part_name(again) == "box"
-        assert again["config"]["resetCamera"] == "keep"
-        assert "position" not in again["config"] and "zoom" not in again["config"], (
-            "the camera the page has stays, so two versions can be flipped between"
+        assert again["config"]["resetCamera"] == "reset"
+        assert (again["config"]["position"], again["config"]["zoom"]) == ([1, 2, 3], 2), (
+            "a tab not left since its show gets the camera the show asked for, not B's"
         )
         assert strip(page)["active"] == "A"
+
+
+def test_each_tab_gets_back_the_camera_it_had_when_it_was_left(standalone):
+    r = standalone()
+    with r.browser() as page:
+        r.python("D", model("box", scene="A"))
+        next_scene(page)
+        page.send("U:" + orjson.dumps({"command": "status", "text": CAMERA}).decode())
+        r.wait(lambda v: v.status.get("position") == CAMERA["position"])
+        r.python("D", model("cyl", scene="B", position=[0, 9, 0]))
+        assert part_name(next_scene(page)) == "cyl", "a show puts its tab on screen with its own camera"
+        assert strip(page)["tabs"][0]["camera"] == CAMERA, "the strip says A's camera, for a Ctrl+click on A"
+        tab_action(page, "select", "A")
+        back = next_scene(page)
+        assert back["config"]["resetCamera"] == "reset"
+        assert {key: back["config"][key] for key in CAMERA} == CAMERA, "A's camera when the show left it"
 
 
 def test_a_show_without_a_scene_goes_to_the_default_tab_titled_like_the_viewer(standalone):

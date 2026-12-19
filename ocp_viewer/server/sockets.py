@@ -236,7 +236,7 @@ def _select(viewer, name):
     A tab just reopened is never the one on screen, so selecting it always
     changes the screen, and the save keeps its place in the strip too.
     """
-    changed, camera = viewer.tabs.select(name, page_camera(viewer))
+    changed, camera = viewer.tabs.select(name, page_camera(viewer), comparing(viewer))
     if changed:
         show_active(viewer, camera)
         viewer.store.save()
@@ -269,6 +269,11 @@ def page_camera(viewer):
     """The page's camera now, from its status reports (it reports the camera on every render), or None."""
     camera = {key: viewer.status[key] for key in CAMERA_KEYS if key in viewer.status}
     return camera if len(camera) == len(CAMERA_KEYS) else None
+
+
+def comparing(viewer):
+    """Whether compare is on, so a tab switch keeps the camera, the comparison's (tabs.py, `_camera_for`)."""
+    return viewer.compare.mode is not None
 
 
 def send_tabs(viewer, notice=None):
@@ -408,7 +413,9 @@ def _model(viewer, ws, payload):
             target = tab_id(project_name(message), scene_name(message) or DEFAULT)
             if target not in viewer.tabs:
                 carried = viewer.store.saved_poses_of_closed(target)
-        relay, kept, changed = viewer.tabs.take_data(payload, message)
+        relay, kept, changed = viewer.tabs.take_data(
+            payload, message, None if viewer.compare.mode is not None else page_camera(viewer)
+        )
         if carried:
             fresh = viewer.tabs.get(target)
             if fresh is not None and not fresh.saved_poses:
@@ -549,14 +556,14 @@ def _tab(viewer, request):
     changed, camera, moved = False, None, False
     with viewer.scene_lock:
         if action == "select":
-            changed, camera = viewer.tabs.select(name, page_camera(viewer))
+            changed, camera = viewer.tabs.select(name, page_camera(viewer), comparing(viewer))
         elif action == "version":
-            changed, camera = viewer.tabs.select_version(name, index, page_camera(viewer))
+            changed, camera = viewer.tabs.select_version(name, index, page_camera(viewer), comparing(viewer))
         elif action == "close":
             tab = viewer.tabs.get(name)
             pinned = viewer.tabs.pin_letter(name) is not None
             row = viewer.tabs.row_index(name)
-            changed, camera = viewer.tabs.close(name)
+            changed, camera = viewer.tabs.close(name, comparing(viewer))
             if tab is not None:
                 # On disk from now on, and in memory no more (tab_store.py);
                 # before the file tabs forget its file's signature, which it keeps.
@@ -607,7 +614,7 @@ def _tab(viewer, request):
             show_active(viewer, camera)
             if action in ("select", "version"):
                 send_tabs(viewer)
-        # The order, the tab and version on screen and the projects' cameras
+        # The order, the tab and version on screen and the tabs' cameras
         # are kept for a restart.
         viewer.store.save()
 

@@ -33,9 +33,15 @@ project he is looking at. So:
   Felix asked for it; opening one from Python goes as a show does.
 
 Each project remembers the tab it last had on screen, which the page returns
-to when its project is clicked, and the page's camera when it left, which a
-switch back to it restores. A switch within a project keeps the camera, so two
-versions can be flipped between.
+to when its project is clicked. Each tab remembers the page's camera when it
+was last left, which a switch back to it restores; a tab never on screen
+gets the camera its show asked for. Decided 2026-12-19 (Felix: views synced
+between tabs by default are weird), in place of one camera per project kept
+across switches within it: flipping between two models now goes through
+versions of one tab, or a Ctrl+click on a tab in the page, which copies that
+tab's camera (sent with the strip, `describe`) and pose onto the tab on
+screen. While compare is on, a switch keeps the camera and remembers none:
+the camera on screen is the comparison's, framing A wherever A goes.
 
 A tab holds versions of its model, and the page steps through them, keeping
 the camera. Decided 2026-12-13: a version is kept only when the show asks for
@@ -339,10 +345,10 @@ class Tabs:
         # A backend model that arrived before its model message, for the
         # version the next model goes to (`take_backend`).
         self._early_backend: str | None = None
-        # project -> the id of its tab last on screen, and the page's camera
-        # when it last switched away from the project.
+        # project -> the id of its tab last on screen; tab id -> the page's
+        # camera when it last switched away from the tab.
         self._project_tab: dict[str | None, str] = {}
-        self._cameras: dict[str | None, dict] = {}
+        self._cameras: dict[str, dict] = {}
         self._models = 0
         # The pinned versions, for the comparison (compare.py), in the order
         # they were pinned, which letters them B, C, ...: (tab id, Version),
@@ -382,7 +388,7 @@ class Tabs:
         self._tabs = {tab.name: tab for tab in tabs}
         projects = self.projects()
         self._project_tab = {project: name for project, name in project_tabs.items() if name in self._tabs}
-        self._cameras = {project: camera for project, camera in cameras.items() if project in projects}
+        self._cameras = {name: camera for name, camera in cameras.items() if name in self._tabs}
         self._models = max((tab.updated for tab in tabs), default=0)
         self.active = None
         if active in self._tabs:
@@ -392,7 +398,7 @@ class Tabs:
             self._put_on_screen(self.project_tab(projects[0]))
 
     def remembered(self):
-        """What each project remembers, as copies: (project -> its tab last on screen, project -> camera)."""
+        """What the projects and tabs remember, as copies: (project -> its tab last on screen, tab id -> camera)."""
         return dict(self._project_tab), dict(self._cameras)
 
     def row_index(self, name):
@@ -485,16 +491,25 @@ class Tabs:
         tab.changed = False
         self._project_tab[tab.project] = name
 
-    def _camera_for(self, leaving, arriving, camera):
+    def camera(self, name):
+        """The page's camera when it last left the tab `name`, or None: never left, or forgotten."""
+        return self._cameras.get(name)
+
+    def _camera_for(self, leaving, arriving, camera, keep):
         """Where the page's camera goes when it switches from `leaving` to `arriving`: see `Scene.messages`.
 
-        `camera` is the page's camera now, kept for the project it leaves.
+        `camera` is the page's camera now, kept for the tab it leaves.
+        `keep`: compare is on, and the camera is the comparison's (module
+        docstring): it stays, and is no tab's to remember.
         """
-        if leaving is not None and leaving.project == arriving.project:
+        if keep:
             return KEEP
+        self._remember_camera(leaving, camera)
+        return self._cameras.get(arriving.name)
+
+    def _remember_camera(self, leaving, camera):
         if leaving is not None and camera:
-            self._cameras[leaving.project] = camera
-        return self._cameras.get(arriving.project)
+            self._cameras[leaving.name] = dict(camera)
 
     # -- what arrives from Python ----------------------------------------------
 
@@ -506,8 +521,11 @@ class Tabs:
             self._put_on_screen(DEFAULT)
         return tab
 
-    def take_data(self, payload, message):
+    def take_data(self, payload, message, camera=None):
         """Put a `D` message in its tab: (send it to the page, kept, tabs changed).
+
+        `camera` is the page's camera now, remembered for the tab on screen
+        when the model puts another tab there (None while compare is on).
 
         A model goes to the tab it names, into a new version when it asks for
         one and the tab has a model, else in place of the newest version; a
@@ -592,7 +610,9 @@ class Tabs:
         tab.opening = None
 
         if on_screen:
-            changed = changed or self.active != name
+            if self.active != name:
+                changed = True
+                self._remember_camera(self.active_tab(), camera)
             self._put_on_screen(name)
         elif name != self.active and not restored and not tab.changed:
             tab.changed = True
@@ -624,19 +644,20 @@ class Tabs:
 
     # -- what the page asks for --------------------------------------------------
 
-    def select(self, name, camera=None):
+    def select(self, name, camera=None, keep_camera=False):
         """Put `name` on screen: (whether that changed anything, where the page's camera goes).
 
         `camera` is the page's camera now (`scene.CAMERA_KEYS`), remembered
-        for its project when the switch leaves it.
+        for the tab the switch leaves; `keep_camera` while compare is on
+        (`_camera_for`).
         """
         if name not in self._tabs or name == self.active:
             return False, None
-        view = self._camera_for(self.active_tab(), self._tabs[name], camera)
+        view = self._camera_for(self.active_tab(), self._tabs[name], camera, keep_camera)
         self._put_on_screen(name)
         return True, view
 
-    def select_version(self, name, index, camera=None):
+    def select_version(self, name, index, camera=None, keep_camera=False):
         """Put the version `index` of the tab `name` on screen: as `select`.
 
         Stepping within the tab on screen keeps the camera: it is a blink
@@ -648,7 +669,7 @@ class Tabs:
         tab = self._tabs[name]
         if name != self.active:
             tab.version_index = index
-            return self.select(name, camera)
+            return self.select(name, camera, keep_camera)
         if index == tab.version_index:
             return False, None
         tab.version_index = index
@@ -656,12 +677,14 @@ class Tabs:
             tab.changed = False
         return True, KEEP
 
-    def close(self, name):
+    def close(self, name, keep_camera=False):
         """Remove a tab: (whether the tab on screen changed, where the page's camera goes).
 
         A neighbour in the same project takes the closed active tab's place,
         as in a browser; the last tab of a project gives its place to the
-        neighbouring project's tab.
+        neighbouring project's tab. The tab that takes the place gets the
+        camera it had when it was left (`keep_camera`: compare is on, the
+        camera stays).
         """
         if name not in self._tabs:
             return False, None
@@ -670,6 +693,7 @@ class Tabs:
         index = row.index(name)
         projects = self.projects()
         del self._tabs[name]
+        self._cameras.pop(name, None)
         self._unpin(name)
         row.remove(name)
         if self._last_model == name:
@@ -677,13 +701,12 @@ class Tabs:
         if not row:
             # The project is gone from the strip, and what it remembered with it.
             self._project_tab.pop(tab.project, None)
-            self._cameras.pop(tab.project, None)
         if self.active != name:
             return False, None
 
         if row:
             self._put_on_screen(row[min(index, len(row) - 1)])
-            return True, KEEP
+            return True, KEEP if keep_camera else self._cameras.get(self.active)
         rest = self.projects()
         if not rest:
             self.active = None
@@ -692,7 +715,7 @@ class Tabs:
         position = projects.index(tab.project)
         project = rest[min(position, len(rest) - 1)]
         self._put_on_screen(self.project_tab(project))
-        return True, self._cameras.get(project)
+        return True, KEEP if keep_camera else self._cameras.get(self.active)
 
     # -- the order, which the page rearranges -------------------------------------
     #
@@ -785,6 +808,9 @@ class Tabs:
                     "version": tab.version_index,
                     "pin": self.pin_letter(tab.name),
                     "saved_poses": tab.saved_poses,
+                    # Where the page's camera was when it last left the tab,
+                    # or null: what a Ctrl+click on the tab copies.
+                    "camera": self._cameras.get(tab.name),
                 }
                 for tab in self._tabs.values()
             ],

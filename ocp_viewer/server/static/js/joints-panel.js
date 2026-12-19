@@ -11,17 +11,28 @@
  * except the saved configurations, which belong to the tab and come back
  * with every `tabs` message (`saved_poses`).
  *
- * **The pose the page holds.** Values by joint name, kept across models: a
- * version step, a tab switch or a new show into the tab takes them for joints
- * of the same name, clamped to the new limits, so swapping versions keeps the
- * head where Felix put it. Joints the page has no value for start at `at`.
+ * **The pose the page holds: one per tab.** Values by joint name, kept for
+ * each tab (by its id) across the models it shows: a version step or a new
+ * show into the tab takes the tab's values for joints of the same name,
+ * clamped to the new limits, so stepping versions keeps the head where Felix
+ * put it. A tab switch never carries a pose over (Felix, 2026-12-19: poses
+ * synced between tabs by default are weird); the tab switched to gets back
+ * its own. Joints the tab has no value for start at `at`. A Ctrl+click on a
+ * tab in the strip copies that tab's pose onto the tab on screen
+ * (`copyPoseFrom`), with its camera (viewer.html).
+ *
+ * The poses live in this page, and in the browser tab's sessionStorage when
+ * the page goes (`pagehide`), so a reload keeps them; a fresh page (a new
+ * browser tab, a page opened only for a screenshot) starts without. Not kept
+ * by the server: nothing but this page reads them, and a pose changes on
+ * every frame of a slider drag.
  *
  * **When the show's `pose=` wins.** For a model that arrives as a new show,
- * and for the first model with a mechanism this page draws (a fresh page, a
- * reload, a page opened only for a screenshot). A model drawn again for a
- * version step or a tab switch (a replay, js/model-cache.js) keeps the held
- * pose: otherwise every step back to a version would throw Felix's pose
- * away for the one its show asked for.
+ * and for the first model of a tab this page draws (a fresh page, a page
+ * opened only for a screenshot, a tab not seen before). A model drawn again
+ * for a version step or a switch back to a tab (a replay, js/model-cache.js)
+ * keeps the tab's pose: otherwise every step back to a version would throw
+ * Felix's pose away for the one its show asked for.
  *
  * A `pose=` naming one of Felix's saved configurations may arrive before the
  * page knows it: a show into the name of a closed tab takes over its saved
@@ -139,12 +150,24 @@ const CHECK_EVERY_MS = 80;
 // A saved name the show asked for waits this long at most for the `tabs`
 // message that may bring it, in case none comes (a lost connection).
 const PENDING_MS = 3000;
+// The sessionStorage key the tabs' poses are kept under across a reload.
+const STORED_POSES = "ocp-viewer-joint-poses";
+
+/** The tabs' poses a reload kept (`pagehide` below), as a Map of tab id -> values; empty when none or unreadable. */
+function storedPoses() {
+    try {
+        const stored = JSON.parse(sessionStorage.getItem(STORED_POSES) ?? "{}");
+        return new Map(Object.entries(stored).filter(([, values]) => values !== null && typeof values === "object"));
+    } catch {
+        return new Map();
+    }
+}
 
 /**
  * @param element   the panel's element, fixed over the bottom right of the view
  * @param send      (message) => void, a `U` status message to the server
  * @param getViewer () => the three-cad-viewer Viewer, or null before the first model
- * @returns {modelArrived, handleTabs, whenSettled, agentSuffix, state}
+ * @returns {modelArrived, handleTabs, whenSettled, copyPoseFrom, agentSuffix, state}
  */
 export function createJointsPanel({ element, send, getViewer }) {
     // The mechanism of the model on screen and the tab it belongs to; null without.
@@ -152,9 +175,19 @@ export function createJointsPanel({ element, send, getViewer }) {
     let tabId = null;
     // Every joint's value now (followers included), for the model on screen.
     let values = {};
-    // The pose the page holds, by joint name, across models; null until the
-    // first model with a mechanism (the show's `pose=` wins then).
+    // The pose each tab holds, by tab id, then joint name, across the tab's
+    // models; a tab not in it has not been drawn by this page (the show's
+    // `pose=` wins then). `held` is the tab on screen's, null without one.
+    const heldByTab = storedPoses();
     let held = null;
+    window.addEventListener("pagehide", () => {
+        try {
+            sessionStorage.setItem(STORED_POSES, JSON.stringify(Object.fromEntries(heldByTab)));
+        } catch {
+            // Storage full or refused (a private window): the poses just
+            // do not outlive the page.
+        }
+    });
     // Saved configurations by tab id, from the last `tabs` message.
     let savedByTab = new Map();
     // A saved name the show asked for that the page does not know yet, and the
@@ -722,6 +755,7 @@ export function createJointsPanel({ element, send, getViewer }) {
         mechanism = Array.isArray(next?.joints) && next.joints.length > 0 ? next : null;
         tabId = mechanism === null ? null : tabIdOf(shapes);
         if (mechanism === null) {
+            held = null;
             render();
             return;
         }
@@ -730,9 +764,10 @@ export function createJointsPanel({ element, send, getViewer }) {
             pausedBy = reason;
             render();
         });
-        let start = held ?? {};
+        const known = heldByTab.get(tabId);
+        let start = known ?? {};
         const asked = mechanism.pose ?? null;
-        if (asked !== null && (!replay || held === null)) {
+        if (asked !== null && (!replay || known === undefined)) {
             const resolved = resolvePose(asked);
             if (resolved !== undefined) start = resolved;
             else {
@@ -740,7 +775,8 @@ export function createJointsPanel({ element, send, getViewer }) {
                 pendingTimer = setTimeout(() => dropPending(), PENDING_MS);
             }
         }
-        held ??= {};
+        held = known ?? {};
+        heldByTab.set(tabId, held);
         pose(start);
         pausedBy = viewer?.groupPosesPausedBy?.() ?? null;
         notice = null;
@@ -749,7 +785,7 @@ export function createJointsPanel({ element, send, getViewer }) {
 
     function dropPending() {
         if (pending === null) return;
-        notice = `No configuration "${pending}" in this tab: shown at the pose kept`;
+        notice = `No configuration "${pending}" in this tab: shown at the tab's pose`;
         settle();
         render();
     }
@@ -781,6 +817,32 @@ export function createJointsPanel({ element, send, getViewer }) {
     }
 
     /**
+     * Ctrl+click on a tab in the strip: pose the model on screen as the tab
+     * `source` (an id) holds its pose, joint by name, clamped to this
+     * model's limits; joints the source has no value for stay where they
+     * are, followers follow. What happened, for the page's notice:
+     * "copied", "none" (no joints on screen), "unknown" (this page has not
+     * drawn the source's joints, so it holds no pose for it), or "same" (the
+     * source is the tab on screen).
+     */
+    function copyPoseFrom(source) {
+        if (mechanism === null) return "none";
+        if (source === tabId) return "same";
+        const theirs = heldByTab.get(source);
+        if (theirs === undefined) return "unknown";
+        stopPlay();
+        say(null);
+        const mine = Object.fromEntries(leaders().map((joint) => [joint.name, values[joint.name]]));
+        for (const joint of leaders()) {
+            const value = Number(theirs[joint.name]);
+            if (Number.isFinite(value)) mine[joint.name] = value;
+        }
+        pose(mine);
+        render();
+        return "copied";
+    }
+
+    /**
      * What Copy for agent appends while the pose is not as built:
      * ` | pose: pitch=80 yaw=40`, with the configuration's name when it is at
      * one (` | pose "task": pitch=80 yaw=40`); "" as built or without joints.
@@ -800,6 +862,7 @@ export function createJointsPanel({ element, send, getViewer }) {
             tab: tabId,
             values: { ...values },
             held: held === null ? null : { ...held },
+            poses: Object.fromEntries([...heldByTab].map(([id, pose]) => [id, { ...pose }])),
             current: mechanism === null ? null : currentConfiguration(),
             pending,
             pairs: pairs.map((pair) => [...pair]),
@@ -810,5 +873,5 @@ export function createJointsPanel({ element, send, getViewer }) {
         };
     }
 
-    return { modelArrived, handleTabs, whenSettled, agentSuffix, state };
+    return { modelArrived, handleTabs, whenSettled, copyPoseFrom, agentSuffix, state };
 }

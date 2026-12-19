@@ -200,7 +200,9 @@ class TabStore:
                 tabs,
                 index.get("active"),
                 dict(index.get("project_tabs", [])),
-                dict(index.get("cameras", [])),
+                # Per tab since 2026-12-19; the per-project "cameras" of
+                # older index files are left to lapse.
+                dict(index.get("tab_cameras", [])),
             )
             viewer.recent = []
             for path, project in index.get("recent", []):
@@ -402,7 +404,7 @@ class TabStore:
                 "tabs": [_entry(tabs.get(name), viewer.files.signature(tabs.get(name).path)) for name in tabs.names()],
                 "active": tabs.active,
                 "project_tabs": list(project_tabs.items()),
-                "cameras": list(cameras.items()),
+                "tab_cameras": list(cameras.items()),
                 # (record, entry): a closed tab not written yet has its entry made from its Tab now.
                 "closed": [
                     (record, _entry(record.tab, record.signature) if record.entry is None else record.entry)
@@ -427,7 +429,7 @@ class TabStore:
             "tabs": snapshot["tabs"],
             "active": snapshot["active"],
             "project_tabs": snapshot["project_tabs"],
-            "cameras": snapshot["cameras"],
+            "tab_cameras": snapshot["tab_cameras"],
             "closed": [
                 {"closed": record.closed_at, "row": record.row, "tab": entry} for record, entry in snapshot["closed"]
             ],

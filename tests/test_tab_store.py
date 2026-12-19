@@ -105,7 +105,7 @@ def test_a_restarted_viewer_comes_back_with_its_shown_tabs(standalone, backend_l
 CAMERA = {"position": [10, 0, 0], "quaternion": [0, 0, 0, 1], "target": [0, 0, 0], "zoom": 1.5}
 
 
-def test_each_project_s_camera_config_and_animation_come_back_too(standalone):
+def test_each_tab_s_camera_config_and_animation_come_back_too(standalone):
     first = standalone()
     with first.browser() as page:
         show(first, "A", scene="main", project="lamp")
@@ -126,7 +126,7 @@ def test_each_project_s_camera_config_and_animation_come_back_too(standalone):
         tab_action(page, "select", id=LAMP_MAIN)
         back = orjson.loads(page.recv(timeout=5))
         assert part_name(back) == "A"
-        assert {key: back["config"][key] for key in CAMERA} == CAMERA, "the camera lamp had when it was left"
+        assert {key: back["config"][key] for key in CAMERA} == CAMERA, "the camera lamp: main had when it was left"
         assert orjson.loads(page.recv(timeout=5)) == {"type": "ui", "config": {"axes": True}}
         assert orjson.loads(page.recv(timeout=5)) == {"type": "animation", "data": {"tracks": ["spin"]}}
 

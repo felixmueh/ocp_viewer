@@ -51,7 +51,7 @@ def browser():
 
 
 def show(r, **kwargs):
-    """The demo gimbal into the tab "gimbal" of "joints-demo", as `examples/joints_demo.py` shows it."""
+    """The demo gimbal into the tab "gimbal" of "joints-demo" (or `scene=`, `project=`), as `examples/joints_demo.py` shows it."""
     parts = demo.gimbal(head_length=kwargs.pop("head_length", 40))
     ocp_viewer.show(
         *parts,
@@ -59,8 +59,8 @@ def show(r, **kwargs):
         joints=kwargs.pop("joints", demo.JOINTS),
         poses=kwargs.pop("poses", demo.POSES),
         pose_dependent=["cable"],
-        project="joints-demo",
-        scene="gimbal",
+        project=kwargs.pop("project", "joints-demo"),
+        scene=kwargs.pop("scene", "gimbal"),
         port=r.port,
         **kwargs,
     )
@@ -239,7 +239,9 @@ def test_a_saved_configuration_comes_back_after_a_reload(gimbal):
 
     page.reload()
     wait_for(page, 'state().tab !== null && document.querySelector("#ocp_joints .ocp-config-saved") !== null')
-    assert ["too close", True, False] in configurations(page)
+    assert ["too close", True, True] in configurations(page), "the tab's pose survived the reload too"
+    click_configuration(page, "reach")
+    wait_for(page, 'state().current === "reach"')
     click_configuration(page, "too close")
     wait_for(page, "state().values.pitch === 42.5")
     assert state(page)["values"]["pitch"] == 42.5
@@ -408,3 +410,183 @@ def test_the_sliders_pause_while_explode_moves_the_parts(gimbal):
     page.evaluate("window.ocpViewerPage.viewer().setExplode(false)")
     wait_for(page, "state().pausedBy === null")
     assert not page.locator("#ocp_joints .ocp-joint-slider").first.is_disabled()
+
+
+# ==============================================================================
+# Each tab's own pose and view, and Ctrl+click
+# ==============================================================================
+
+OTHER = tab_id("joints-demo", "other")
+
+
+def select(page, tab):
+    page.evaluate(
+        """(id) => window.ocpViewerPage.send({command: "tab", text: {action: "select", id}})""",
+        tab,
+    )
+
+
+def camera(page):
+    return page.evaluate(
+        """() => {
+            const v = window.ocpViewerPage.viewer();
+            return {position: v.getCameraPosition(), quaternion: v.getCameraQuaternion(),
+                    target: v.getCameraTarget(), zoom: v.getCameraZoom()};
+        }"""
+    )
+
+
+def aim(r, page, position, target, zoom):
+    """Put the page's camera at `position`, looking at `target`, and wait until the server has it; the camera as read back."""
+    page.evaluate(
+        """([position, target, zoom]) => {
+            const v = window.ocpViewerPage.viewer();
+            v.setCameraTarget(target);
+            v.setCameraPosition(position, false);
+            v.setCameraZoom(zoom);
+        }""",
+        [position, target, zoom],
+    )
+    now = camera(page)
+    r.wait(lambda viewer: same_camera(viewer.status, now))
+    return now
+
+
+def same_camera(one, other, tolerance=1e-3):
+    if not all(key in one for key in ("position", "quaternion", "target", "zoom")):
+        return False
+    flat = lambda c: [*c["position"], *c["quaternion"], *c["target"], c["zoom"]]  # noqa: E731
+    return all(abs(a - b) <= tolerance * max(1.0, abs(b)) for a, b in zip(flat(one), flat(other)))
+
+
+def notice(page):
+    return page.locator("#ocp_tabs .ocp-tab-notice").text_content()
+
+
+def test_a_tab_switch_never_carries_the_pose_over_and_each_tab_keeps_its_own(gimbal):
+    r, page = gimbal
+    slide(page, "pitch", 30)
+    show(r, scene="other")
+    wait_for(page, "state().arrivals === 2")
+    assert r.viewer.tabs.active == OTHER
+    assert state(page)["values"]["pitch"] == 0, "a tab first seen starts as built (its show asked for no pose)"
+    slide(page, "pitch", -20)
+
+    select(page, GIMBAL)
+    wait_for(page, "state().arrivals === 3")
+    assert state(page)["values"]["pitch"] == 30, "gimbal's own pose, not other's"
+    select(page, OTHER)
+    wait_for(page, "state().arrivals === 4")
+    assert state(page)["values"]["pitch"] == -20
+
+
+def test_a_tab_first_seen_starts_at_its_shows_pose(gimbal):
+    r, page = gimbal
+    slide(page, "pitch", 30)
+    show(r, scene="other", pose="reach")
+    wait_for(page, "state().arrivals === 2")
+    assert state(page)["current"] == "reach"
+
+
+def test_each_tabs_pose_survives_a_reload(gimbal):
+    r, page = gimbal
+    slide(page, "pitch", 30)
+    show(r, scene="other")
+    wait_for(page, "state().arrivals === 2")
+    page.reload()
+    wait_for(page, "state().tab !== null")
+    assert state(page)["values"]["pitch"] == 0, "other's pose, as built"
+    select(page, GIMBAL)
+    wait_for(page, "state().arrivals === 2")
+    assert state(page)["values"]["pitch"] == 30
+
+
+def test_each_tab_gets_back_its_own_camera(gimbal):
+    r, page = gimbal
+    gimbal_view = aim(r, page, [300, -200, 150], [0, 0, 40], 1.5)
+    show(r, scene="other")
+    wait_for(page, "state().arrivals === 2")
+    other_view = aim(r, page, [-50, -400, 60], [10, 0, 30], 0.8)
+
+    select(page, GIMBAL)
+    wait_for(page, "state().arrivals === 3")
+    assert same_camera(camera(page), gimbal_view)
+    select(page, OTHER)
+    wait_for(page, "state().arrivals === 4")
+    assert same_camera(camera(page), other_view)
+
+
+def test_a_version_step_keeps_the_camera(gimbal):
+    r, page = gimbal
+    show(r, new_version="longer head", head_length=48)
+    wait_for(page, "state().arrivals === 2")
+    view = aim(r, page, [300, -200, 150], [0, 0, 40], 1.5)
+    page.evaluate(
+        """(id) => window.ocpViewerPage.send({command: "tab", text: {action: "version", id, index: 0}})""",
+        GIMBAL,
+    )
+    wait_for(page, "state().arrivals === 3")
+    # The renderer's "keep": same target and direction, the distance and zoom
+    # fitted to the model's size (ocp-viewer-core render.js), as before.
+    now = camera(page)
+    assert same_camera({**now, "position": view["position"], "zoom": view["zoom"]}, view)
+
+
+def test_ctrl_click_on_a_tab_copies_its_pose_and_view_onto_the_tab_on_screen(gimbal):
+    r, page = gimbal
+    slide(page, "pitch", 45)
+    slide(page, "yaw", 15)
+    gimbal_view = aim(r, page, [300, -200, 150], [0, 0, 40], 1.5)
+    # The other tab's pitch ends at 20, so the copied 45 is clamped.
+    narrower = ocp_viewer.Joint("pitch", parts=["pitch arm"], axis=(0, 1, 0), origin=(0, 0, 90), at=0, limits=(-60, 20))
+    show(r, scene="other", joints=[narrower, *demo.JOINTS[1:]], poses=[])
+    wait_for(page, "state().arrivals === 2")
+    aim(r, page, [-50, -400, 60], [10, 0, 30], 0.8)
+
+    page.locator("#ocp_tabs .ocp-tab", has_text="gimbal").click(modifiers=["ControlOrMeta"])
+    wait_for(page, "state().values.pitch === 20")
+    assert state(page)["values"] == {"pitch": 20, "yaw": 15, "idler": -40}, "clamped, follower recomputed"
+    assert same_camera(camera(page), gimbal_view)
+    assert notice(page) == 'pose and view from "joints-demo: gimbal"'
+    assert r.viewer.tabs.active == OTHER, "no switch"
+    r.wait(lambda viewer: same_camera(viewer.status, gimbal_view))
+    assert state(page)["poses"][GIMBAL]["pitch"] == 45, "the source keeps its own pose"
+
+
+def test_ctrl_click_on_a_project_copies_from_its_tab(gimbal):
+    r, page = gimbal
+    slide(page, "pitch", 30)
+    gimbal_view = aim(r, page, [300, -200, 150], [0, 0, 40], 1.5)
+    show(r, project="lamp", scene="main")
+    # A show into another project stays off screen: go there.
+    page.wait_for_selector("#ocp_tabs .ocp-project:text('lamp')")
+    select(page, tab_id("lamp", "main"))
+    wait_for(page, "state().arrivals === 2")
+    page.locator("#ocp_tabs .ocp-project", has_text="joints-demo").click(modifiers=["ControlOrMeta"])
+    wait_for(page, "state().values.pitch === 30")
+    assert same_camera(camera(page), gimbal_view)
+    assert r.viewer.tabs.active == tab_id("lamp", "main")
+
+
+def test_ctrl_click_says_what_it_could_not_copy(gimbal):
+    r, page = gimbal
+    page.locator("#ocp_tabs .ocp-tab", has_text="gimbal").click(modifiers=["ControlOrMeta"])
+    assert notice(page) == '"joints-demo: gimbal" is the tab on screen'
+    # A tab never on screen: no pose drawn, no camera left behind.
+    show(r, project="lamp", scene="main")
+    page.wait_for_selector("#ocp_tabs .ocp-project:text('lamp')")
+    page.locator("#ocp_tabs .ocp-project", has_text="lamp").click(modifiers=["ControlOrMeta"])
+    assert notice(page) == (
+        'nothing to copy from "lamp: main" (no pose seen for it yet; no view kept for it yet: visit it once)'
+    )
+    assert r.viewer.tabs.active == GIMBAL
+
+
+def test_shift_click_still_pins_a_tab_for_compare(gimbal):
+    r, page = gimbal
+    show(r, scene="other")
+    wait_for(page, "state().arrivals === 2")
+    page.locator("#ocp_tabs .ocp-tab", has_text="gimbal").click(modifiers=["Shift"])
+    r.wait(lambda viewer: viewer.tabs.pin_letter(GIMBAL) == "B")
+    assert r.viewer.tabs.active == OTHER
+    page.wait_for_selector("#ocp_tabs .ocp-tab-pin")
