@@ -19,6 +19,8 @@ from pathlib import Path
 import pytest
 
 import ocp_viewer
+from ocp_viewer import Joint
+from ocp_viewer.mechanism import check_mechanism
 from ocp_viewer.server.tabs import tab_id
 
 sync_api = pytest.importorskip("playwright.sync_api")
@@ -821,3 +823,35 @@ def test_unlocked_a_click_on_a_part_does_not_pick(gimbal):
     page.mouse.click(*handles(page)["pitch"]["anchor"])
     page.wait_for_timeout(200)
     assert not status_line(page).startswith("Point")
+
+
+def _slides(**flip):
+    """A part on two slides, x then height, the height dragged with x; `flip` adds a joint under them."""
+    joints = [
+        Joint("x", parts="base", axis=(1, 0, 0), origin=None, at=0, limits=(-10, 10), kind="prismatic"),
+        Joint("height", parent="x", parts="head", axis=(0, 0, 1), origin=None, at=0, limits=(0, 10),
+              kind="prismatic", drag_with="x"),
+    ]
+    if flip:
+        joints.append(Joint("flip", parent="height", parts="motor", axis=(0, 0, 1), origin=(0, 0, 0), at=0,
+                            limits=(0, 180), **flip))
+    return joints
+
+
+def renderer_gizmos(page, joints):
+    """{name: gizmo} the panel hands the renderer for `joints` as built, through the page's own module."""
+    mechanism = check_mechanism(joints)
+    values = {joint["name"]: joint["at"] for joint in mechanism["joints"]}
+    gizmos = page.evaluate(
+        """async ([mechanism, values]) => {
+            const { jointGizmos } = await import("./static/js/joints-panel.js");
+            return jointGizmos(mechanism, values);
+        }""",
+        [mechanism, values],
+    )
+    return {gizmo["name"]: gizmo for gizmo in gizmos}
+
+
+def test_a_slide_dragged_with_its_parent_tells_the_renderer(gimbal):
+    _r, page = gimbal
+    assert renderer_gizmos(page, _slides())["height"]["dragWith"] == "x"

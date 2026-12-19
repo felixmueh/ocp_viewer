@@ -23,7 +23,7 @@ What travels to the page is `mechanism` on the root of the shapes tree, next to
 leaves it names:
 
     {"joints": [{"name", "kind", "parent", "axis", "origin", "at", "limits",
-                 "limit_notes", "parts", "follows", "note"}, ...],
+                 "limit_notes", "parts", "follows", "drag_with", "note"}, ...],
      "poses": [{"name", "values", "note"}, ...],
      "pose_dependent": [path, ...],
      "pose": name | {joint: value} | null}
@@ -90,6 +90,10 @@ class Joint:
     - `follows=("pitch", ratio)`: no slider of its own; its offset from `at` is
       `ratio` times the leader's offset from the leader's `at`, then clamped
       to its own limits.
+    - `drag_with="x"`: for a prismatic joint whose parent `x` is prismatic on
+      another axis: dragging this joint's parts moves both, the grabbed point
+      following the mouse in the plane of the two axes (its handle still moves
+      this joint alone).
     """
 
     name: str
@@ -103,6 +107,7 @@ class Joint:
     limit_notes: Any = None
     follows: Any = None
     note: str | None = None
+    drag_with: str | None = None
 
 
 @dataclass
@@ -220,6 +225,7 @@ def _joint(joint) -> dict:
         "limit_notes": notes,
         "parts": _globs(joint.parts, f"{where}: parts"),
         "follows": follows,
+        "drag_with": _optional_text(joint.drag_with, f"{where}: drag_with"),
         "note": _optional_text(joint.note, f"{where}: note"),
     }
 
@@ -288,6 +294,20 @@ def check_mechanism(joints, poses=None, pose=None, pose_dependent=None) -> dict 
                 raise ValueError(
                     f"{where} follows {leader['name']!r}, which follows another joint itself; follow a joint with a slider"
                 )
+    for entry in entries:
+        partner_name = entry["drag_with"]
+        if partner_name is None:
+            continue
+        where = f"joint {entry['name']!r}"
+        if partner_name != entry["parent"]:
+            raise ValueError(f"{where}: drag_with names its parent joint, not {partner_name!r}")
+        partner = by_name[partner_name]
+        if entry["kind"] != PRISMATIC or partner["kind"] != PRISMATIC:
+            raise ValueError(f"{where}: drag_with joins two prismatic joints")
+        a, b = entry["axis"], partner["axis"]
+        cross = (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+        if math.sqrt(sum(v * v for v in cross)) < 1e-6:
+            raise ValueError(f"{where}: drag_with needs an axis not parallel to {partner_name!r}'s")
     for entry in entries:
         chain = [entry["name"]]
         parent = entry["parent"]

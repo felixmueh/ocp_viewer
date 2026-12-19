@@ -90,6 +90,7 @@ def test_the_mechanism_travels_on_the_root_in_the_spec_s_shape():
                 # a group's name takes its leaves
                 "parts": ["/Group/pitch stage/yoke", "/Group/pitch stage/pitch drum"],
                 "follows": None,
+                "drag_with": None,
                 "note": None,
             },
             {
@@ -103,6 +104,7 @@ def test_the_mechanism_travels_on_the_root_in_the_spec_s_shape():
                 "limit_notes": None,
                 "parts": ["/Group/head"],
                 "follows": None,
+                "drag_with": None,
                 "note": None,
             },
         ],
@@ -131,6 +133,21 @@ def test_a_pose_of_values_and_a_follower_and_a_prismatic_joint():
     assert mechanism["pose"] == {"pitch": 10.0, "slide": 5.0}
     assert mechanism["poses"] == []
     assert mechanism["pose_dependent"] == []
+
+
+def _slides(**overrides):
+    """A part on two slides, x then height, the height dragged with x."""
+    height = {"parent": "x", "parts": "head", "axis": (0, 0, 1), "origin": None, "kind": "prismatic",
+              "drag_with": "x"} | overrides
+    return [
+        Joint("x", parts="base", axis=(1, 0, 0), origin=None, at=0, limits=(-10, 10), kind="prismatic"),
+        Joint("height", at=0, limits=(-10, 10), **height),
+    ]
+
+
+def test_a_slide_dragged_with_its_parent_names_it():
+    by_name = {joint["name"]: joint for joint in _mechanism(joints=_slides())["joints"]}
+    assert by_name["height"]["drag_with"] == "x"
 
 
 def test_without_pose_the_page_keeps_its_own():
@@ -202,6 +219,10 @@ def test_show_s_signature_lists_the_keywords():
         ({"joints": [*_joints(), Joint("idler", parts="cable", axis=(0, 1, 0), origin=(0, 0, 0), at=0,
                                         limits=(-1, 1), follows=("pitch", 1))],
               "poses": [Pose("p", idler=0)]}, "its value is derived"),
+        # drag_with: only the parent, only slides, not along the same axis
+        ({"joints": _slides(parent=None)}, "drag_with names its parent joint"),
+        ({"joints": _slides(kind="revolute", origin=(0, 0, 0))}, "drag_with joins two prismatic joints"),
+        ({"joints": _slides(axis=(2, 0, 0))}, "not parallel to 'x'"),
     ],
 )
 def test_a_mistake_raises_naming_it(kwargs, message):

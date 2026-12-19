@@ -188,7 +188,8 @@ export function jointGizmos(mechanism, values) {
             limits: joint.limits,
             parts: joint.parts,
             handle: joint.follows === null,
-            ...(joint.follows === null ? {} : { leader: joint.follows.joint })
+            ...(joint.follows === null ? {} : { leader: joint.follows.joint }),
+            ...(joint.drag_with ? { dragWith: joint.drag_with } : {})
         };
     });
 }
