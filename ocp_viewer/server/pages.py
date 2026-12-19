@@ -36,6 +36,7 @@ from urllib.parse import parse_qs, urlsplit
 from websockets.datastructures import Headers
 from websockets.http11 import Response
 
+from .recipes import BUILDING, CannotBuild, Recipe
 from .sockets import go_to
 from .tabs import file_tab_name, tab_id
 
@@ -141,7 +142,9 @@ def _hostname(host):
 # when a viewer page is connected, and becomes the viewer page when none is.
 #
 # The link: `/go?project=<project>&tab=<name>` for a shown tab (no `project`
-# for the project None), `/go?file=<absolute path>` for a file tab.
+# for the project None), `/go?file=<absolute path>` for a file tab. A shown
+# tab's link may also say where its scene comes from (`&from=…`, recipes.py):
+# a recipe link, whose tab is built when this viewer does not hold it.
 
 
 class _Link:
@@ -158,6 +161,10 @@ class _Link:
         file, tab, project = value("file"), value("tab"), value("project")
         self.path = None
         self.problem = None
+        # How to build the tab, for a recipe link; and whether the viewer was
+        # found not to hold the tab, which is when it is built.
+        self.recipe = None
+        self.gone = False
         if file is not None:
             self.path = Path(file).expanduser()
             self.name = file_tab_name(self.path)
@@ -169,6 +176,8 @@ class _Link:
         elif tab is not None:
             self.name = tab_id(project, tab)
             self.described = f"“{tab}”" if project is None else f"“{tab}” in project {project}"
+            # An option's empty value says something (`transparent=`: every part).
+            self.recipe = Recipe.read(parse_qs(urlsplit(request.path).query, keep_blank_values=True), project, tab)
         else:
             # Names no tab: an error for `/go`, a plain page for `/viewer`.
             self.name = None
@@ -189,6 +198,7 @@ class _Link:
             # path, and `FileTabs.open` says why not with the path first,
             # which names the tab.
             return HTTPStatus.NOT_FOUND, f"Cannot show the file tab: {reason}"
+        self.gone = True
         return HTTPStatus.NOT_FOUND, f"No tab {self.described}: {reason}"
 
 
@@ -196,6 +206,8 @@ def _go(viewer, request):
     """`/go`: the tab on screen, then a page that closes itself, the viewer page, or why not."""
     link = _Link(request)
     refused = link.follow(viewer)
+    if refused is not None and link.gone and link.recipe is not None:
+        return _build(viewer, request, link)
     if refused is not None:
         status, why_not = refused
         return _response(status, _note_page("Not shown", why_not), "text/html; charset=utf-8")
@@ -217,15 +229,70 @@ def _go(viewer, request):
     )
 
 
-def _note_page(title, text, close=False):
-    """A page of one sentence for Felix; `close` adds the script that closes the tab."""
+# Building a tab runs a project's code, so it matters who asks. A link Felix
+# follows from a document, a terminal or the address bar is his own doing, and
+# builds at once. A link on another site's page could be followed by that page
+# itself, without him: it gets a page with a button first, and the button is
+# the same link on the viewer's own page. The browser says which it is
+# (Sec-Fetch-Site: `none` for his own doing, `same-origin` for the button; a
+# client that sends no such header is not a browser). A request that reached a
+# loopback viewer under another host's name (DNS rebinding) builds nothing:
+# to its page, the viewer is "the same origin".
+
+# How often the page that waits for a build asks again, in seconds.
+BUILD_POLL_S = 1
+
+
+def _build(viewer, request, link):
+    """`/go` for a recipe link whose tab the viewer does not hold: build it, say it is being built, or why not."""
+    recipes, recipe = viewer.recipes, link.recipe
+    state = recipes.state(link.name)
+    if state is not None and state[0] != BUILDING:
+        # Told once: following the link again builds again.
+        recipes.forget(link.name)
+        page = _note_page("Not built", f"Building {link.described} from {recipe.source} failed:", detail=state[1])
+        return _response(HTTPStatus.INTERNAL_SERVER_ERROR, page, "text/html; charset=utf-8")
+    if state is None:
+        try:
+            folder = recipes.folder(recipe)
+        except CannotBuild as ex:
+            status = HTTPStatus.BAD_REQUEST if ex.bad_link else HTTPStatus.NOT_FOUND
+            return _response(status, _note_page("Not shown", f"No tab {link.described}: {ex}"), "text/html; charset=utf-8")
+        host = request.headers.get("Host", "").lower()
+        if viewer.host in LOOPBACK and _hostname(host) not in LOOPBACK:
+            return _response(HTTPStatus.FORBIDDEN, b"Forbidden\n", "text/plain; charset=utf-8")
+        if request.headers.get("Sec-Fetch-Site") not in (None, "none", "same-origin"):
+            page = _note_page(
+                "Build?",
+                f"The viewer does not hold the tab {link.described}. Its link builds it from {recipe.source}, "
+                f"which runs that project's code.",
+                button=("Build it", request.path),
+            )
+            return _response(HTTPStatus.OK, page, "text/html; charset=utf-8", {"X-Frame-Options": "DENY"})
+        recipes.start(link.name, recipe, folder, show=lambda: go_to(viewer, link.name))
+    page = _note_page(
+        "Building",
+        f"Building {link.described} from {recipe.source}. It appears in your viewer when it is built; "
+        "this page follows.",
+    )
+    # A refresh replaces this page in the tab's history, so the page that
+    # closes itself in the end is still the tab's only one (see `_go`).
+    return _response(HTTPStatus.ACCEPTED, page, "text/html; charset=utf-8", {"Refresh": str(BUILD_POLL_S)})
+
+
+def _note_page(title, text, close=False, detail=None, button=None):
+    """A page of one sentence for Felix; `close` adds the script that closes the tab, `detail` a block of output
+    under the sentence, `button` (its text, where it leads) a link to follow."""
     script = "<script>window.close();</script>" if close else ""
+    more = "" if detail is None else f'<pre style="white-space: pre-wrap">{html.escape(detail)}</pre>'
+    if button is not None:
+        more += f'<p><a href="{html.escape(button[1], quote=True)}">{html.escape(button[0])}</a></p>'
     page = (
         "<!doctype html>\n"
         '<html><head><meta charset="utf-8"><link rel="icon" type="image/png" href="/static/icon/ocp-eye.png">'
         f"<title>{html.escape(title)}</title></head>\n"
         '<body style="font: 16px sans-serif; margin: 2em">'
-        f"<p>{html.escape(text)}</p>{script}</body></html>\n"
+        f"<p>{html.escape(text)}</p>{more}{script}</body></html>\n"
     )
     return page.encode("utf-8")
 

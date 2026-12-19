@@ -92,6 +92,20 @@ def track_param(ctx, param, value):
     callback=track_param,
 )
 @click.option(
+    "--projects",
+    type=click.Path(),
+    default=None,
+    help="The folder whose subfolders are the projects a recipe link (/go?...&from=...) may build a tab from",
+    callback=track_param,
+)
+@click.option(
+    "--ocpview",
+    type=click.Path(),
+    default=None,
+    help="The ocpview.py that shows a recipe link's scene (the cad skill's script)",
+    callback=track_param,
+)
+@click.option(
     "--debug",
     is_flag=True,
     help="Show debugging information",

@@ -147,7 +147,7 @@ DEFAULTS = {
 # params and never reach the viewer. The title has no config file entry on
 # purpose: the file is shared by every viewer, and a title is there to tell one
 # viewer from another.
-NOT_VIEWER_SETTINGS = ("port", "host", "create_configfile", "max_reconnect_attempts", "title")
+NOT_VIEWER_SETTINGS = ("port", "host", "create_configfile", "max_reconnect_attempts", "title", "projects", "ocpview")
 
 
 def write_config_file():
