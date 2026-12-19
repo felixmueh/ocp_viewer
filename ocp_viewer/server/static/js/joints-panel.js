@@ -1,0 +1,814 @@
+/*
+ * The Joints panel over the bottom right of the view: the joints an agent
+ * declared with `show(joints=, poses=, pose=, pose_dependent=)`, as sliders,
+ * and the configurations to step through (`.scratch/viewer-joints/spec.md`).
+ *
+ * The model's root carries `mechanism` (ocp_viewer/mechanism.py): joints with
+ * their axes as built, the agent's poses, the pose-dependent parts and the
+ * show's `pose`. The page computes where every part is drawn (`placementOf`,
+ * the spec's one placement rule) and hands the renderer the moves
+ * (three-cad-viewer `Viewer.setGroupPoses`). Nothing here asks the server
+ * except the saved configurations, which belong to the tab and come back
+ * with every `tabs` message (`saved_poses`).
+ *
+ * **The pose the page holds.** Values by joint name, kept across models: a
+ * version step, a tab switch or a new show into the tab takes them for joints
+ * of the same name, clamped to the new limits, so swapping versions keeps the
+ * head where Felix put it. Joints the page has no value for start at `at`.
+ *
+ * **When the show's `pose=` wins.** For a model that arrives as a new show,
+ * and for the first model with a mechanism this page draws (a fresh page, a
+ * reload, a page opened only for a screenshot). A model drawn again for a
+ * version step or a tab switch (a replay, js/model-cache.js) keeps the held
+ * pose: otherwise every step back to a version would throw Felix's pose
+ * away for the one its show asked for.
+ *
+ * A `pose=` naming one of Felix's saved configurations may arrive before the
+ * page knows it: a show into the name of a closed tab takes over its saved
+ * configurations, and the `tabs` message that says so comes after the model.
+ * The name is then held until the next `tabs` message (screenshots wait
+ * meanwhile, `whenSettled`), and dropped with a notice if it is still unknown.
+ */
+
+// ==============================================================================
+// The placement rule
+// ==============================================================================
+
+/** The name of the configuration where every joint is at its `at`. */
+export const AS_BUILT = "as built";
+
+// Joint values closer than this count as equal: as built, or at a configuration.
+const SAME = 1e-6;
+// Values a configuration is matched against are rounded to this for display
+// and saving, so a slider that stops at 80.0000001 still reads "at task".
+const MATCH = 0.05;
+
+/**
+ * The id of the tab a model belongs to, from its root's `project` and `scene`
+ * (server/tabs.py `tab_id`). Not the `tabs` message's `active`: on a switch or
+ * a version step the scene arrives before the strip that says so.
+ */
+export function tabIdOf(shapes) {
+    const text = (value) => (typeof value === "string" && value !== "" ? value : null);
+    const scene = text(shapes?.scene) ?? "show";
+    const project = text(shapes?.project);
+    return project === null ? scene : `${project}\x1f${scene}`;
+}
+
+function clamp(joint, value) {
+    const [lo, hi] = joint.limits;
+    return Math.min(hi, Math.max(lo, value));
+}
+
+/**
+ * Every joint's value for the leaders' values `given` (followers in it are
+ * ignored): a leader the page has no value for is at its `at`, every value is
+ * clamped to its limits, and a follower is at `at + ratio × (leader − leader's
+ * at)`, clamped to its own limits (one step only, as Python checks).
+ */
+export function jointValues(mechanism, given) {
+    const values = {};
+    for (const joint of mechanism.joints) {
+        if (joint.follows !== null) continue;
+        const value = Number(given?.[joint.name]);
+        values[joint.name] = clamp(joint, Number.isFinite(value) ? value : joint.at);
+    }
+    const byName = new Map(mechanism.joints.map((joint) => [joint.name, joint]));
+    for (const joint of mechanism.joints) {
+        if (joint.follows === null) continue;
+        const leader = byName.get(joint.follows.joint);
+        const offset = leader === undefined ? 0 : values[leader.name] - leader.at;
+        values[joint.name] = clamp(joint, joint.at + joint.follows.ratio * offset);
+    }
+    return values;
+}
+
+/**
+ * The renderer's moves for the joint values `values` (three-cad-viewer
+ * `GroupMove`s, one list for `setGroupPoses`): a part on joint j with the
+ * chain root … j gets [M_j, …, M_root], the child's motion first. Each
+ * motion is in as-built model coordinates, which is why no frame bookkeeping
+ * is needed: M_j turns by `v − at` degrees about `axis` through `origin`
+ * (revolute), or shifts by `v − at` mm along the unit `axis` (prismatic).
+ * Joints at their `at` add no move; a part with none is not listed.
+ */
+export function placementOf(mechanism, values) {
+    const byName = new Map(mechanism.joints.map((joint) => [joint.name, joint]));
+    const motion = (joint) => {
+        const delta = values[joint.name] - joint.at;
+        if (!(Math.abs(delta) > SAME)) return null;
+        if (joint.kind === "prismatic") {
+            return { center: [0, 0, 0], axis: joint.axis, angle: 0, offset: joint.axis.map((a) => a * delta) };
+        }
+        return { center: joint.origin, axis: joint.axis, angle: delta, offset: [0, 0, 0] };
+    };
+    const moves = [];
+    for (const joint of mechanism.joints) {
+        const chain = [];
+        for (let link = joint; link !== undefined; link = link.parent === null ? undefined : byName.get(link.parent)) {
+            const move = motion(link);
+            if (move !== null) chain.push(move);
+        }
+        for (const path of joint.parts) for (const move of chain) moves.push({ path, ...move });
+    }
+    return moves;
+}
+
+/** Whether every joint is at its `at`. */
+export function isAsBuilt(mechanism, values) {
+    return mechanism.joints.every((joint) => Math.abs(values[joint.name] - joint.at) <= SAME);
+}
+
+/** A value as the panel and Copy for agent write it: one decimal at most, plain minus. */
+export function formatValue(value) {
+    return String(Number(value.toFixed(1)) || 0);
+}
+
+// ==============================================================================
+// The panel
+// ==============================================================================
+
+// A click on a configuration glides there in this long, eased, as the compare
+// moves loop glides: Felix sees how it moves, not only where it ends up.
+const GLIDE_MS = 700;
+// Play holds at each configuration this long before gliding on.
+const HOLD_MS = 600;
+// While a slider is dragged the collision check runs at most this often
+// (a check is ~3 ms on the letos wrist, but a drag fires at 60-120 Hz).
+const CHECK_EVERY_MS = 80;
+// A saved name the show asked for waits this long at most for the `tabs`
+// message that may bring it, in case none comes (a lost connection).
+const PENDING_MS = 3000;
+
+/**
+ * @param element   the panel's element, fixed over the bottom right of the view
+ * @param send      (message) => void, a `U` status message to the server
+ * @param getViewer () => the three-cad-viewer Viewer, or null before the first model
+ * @returns {modelArrived, handleTabs, whenSettled, agentSuffix, state}
+ */
+export function createJointsPanel({ element, send, getViewer }) {
+    // The mechanism of the model on screen and the tab it belongs to; null without.
+    let mechanism = null;
+    let tabId = null;
+    // Every joint's value now (followers included), for the model on screen.
+    let values = {};
+    // The pose the page holds, by joint name, across models; null until the
+    // first model with a mechanism (the show's `pose=` wins then).
+    let held = null;
+    // Saved configurations by tab id, from the last `tabs` message.
+    let savedByTab = new Map();
+    // A saved name the show asked for that the page does not know yet, and the
+    // screenshots waiting for it.
+    let pending = null;
+    let waiting = [];
+    let pendingTimer = null;
+    // Animation: the glide under way and the play loop.
+    let glide = null;
+    let playing = false;
+    let holdTimer = null;
+    // The collision check: on or off, the last pairs, the throttle.
+    let collisionsOn = false;
+    let pairs = [];
+    let checkTimer = null;
+    let checkAgain = false;
+    // Why the renderer holds the poses back (explode, the model's animation,
+    // the compare moves loop); the sliders are greyed meanwhile.
+    let pausedBy = null;
+    // Whether the pose-dependent parts are ghosted now (off the as-built pose).
+    let ghosted = false;
+    // A line under the panel saying what the page refused or could not do.
+    let notice = null;
+    let collapsed = false;
+    // The inline name field: {mode: "save"} or {mode: "rename", name}; null when closed.
+    let editing = null;
+    // The parts of the DOM that change on every slider move, filled by render().
+    let rows = new Map();
+    let configItems = [];
+    // How many models were drawn, for tests to wait on.
+    let arrivals = 0;
+
+    // --------------------------------------------------------------------------
+    // Configurations
+    // --------------------------------------------------------------------------
+
+    function leaders() {
+        return mechanism.joints.filter((joint) => joint.follows === null);
+    }
+
+    function agentPoses() {
+        return mechanism.poses ?? [];
+    }
+
+    function savedPoses() {
+        return savedByTab.get(tabId) ?? [];
+    }
+
+    /**
+     * The values of a configuration's leaders: those it names (known joints
+     * only, the server does not check saved ones), every other at `at`. A
+     * configuration is a whole pose, not a change to the held one.
+     */
+    function poseValues(given) {
+        const result = {};
+        for (const joint of leaders()) {
+            const value = Number(given?.[joint.name]);
+            result[joint.name] = Number.isFinite(value) ? value : joint.at;
+        }
+        return result;
+    }
+
+    /** The list Play steps through: as built, the agent's poses, then Felix's saved ones. */
+    function configurations() {
+        const atValues = Object.fromEntries(leaders().map((joint) => [joint.name, joint.at]));
+        return [
+            { kind: "built", name: AS_BUILT, values: atValues, note: "every joint at its value as modelled" },
+            ...agentPoses().map((pose) => ({ kind: "agent", name: pose.name, values: poseValues(pose.values), note: pose.note })),
+            ...savedPoses().map((pose) => ({ kind: "saved", name: pose.name, values: poseValues(pose.values), note: pose.note }))
+        ];
+    }
+
+    /** The values a show's `pose` asks for, or undefined while its name is unknown. */
+    function resolvePose(pose) {
+        if (pose !== null && typeof pose === "object") return poseValues(pose);
+        const found = [...agentPoses(), ...savedPoses()].find((entry) => entry.name === pose);
+        return found === undefined ? undefined : poseValues(found.values);
+    }
+
+    /** The configuration the pose is at now (its name), or null. */
+    function currentConfiguration() {
+        if (mechanism === null) return null;
+        for (const entry of configurations()) {
+            const target = jointValues(mechanism, entry.values);
+            if (leaders().every((joint) => Math.abs(target[joint.name] - values[joint.name]) < MATCH)) return entry.name;
+        }
+        return null;
+    }
+
+    // --------------------------------------------------------------------------
+    // Posing the model
+    // --------------------------------------------------------------------------
+
+    /**
+     * Pose the model at the leaders' values `given`: the renderer's moves, the
+     * ghosting of pose-dependent parts, the collision check, the held pose.
+     * Cheap enough for every slider input and every frame of a glide.
+     */
+    function pose(given) {
+        values = jointValues(mechanism, given);
+        for (const joint of leaders()) held[joint.name] = values[joint.name];
+        const viewer = getViewer();
+        if (typeof viewer?.setGroupPoses === "function") viewer.setGroupPoses(placementOf(mechanism, values));
+        ghost(!isAsBuilt(mechanism, values));
+        scheduleCheck();
+        update();
+    }
+
+    /**
+     * Ghost the pose-dependent parts (cables, springs) while the pose is not
+     * as built, in the context menu's ghost look: they are drawn as modelled,
+     * which is right only as built.
+     *
+     * TODO: three-cad-viewer has no public ghost call yet; `_ghost` and
+     * `_makeOpaque` are the context menu's own, guarded in case they go.
+     */
+    function ghost(wanted) {
+        const viewer = getViewer();
+        const paths = mechanism?.pose_dependent ?? [];
+        if (wanted === ghosted || viewer === null || paths.length === 0) return;
+        if (typeof viewer._ghost !== "function" || typeof viewer._makeOpaque !== "function") return;
+        ghosted = wanted;
+        // With the toolbar's transparency on, every part is see-through
+        // anyway, and making these opaque would go against it.
+        const transparent = viewer.getTransparent?.() === true;
+        for (const path of paths) {
+            if (wanted) viewer._ghost(path, false);
+            else if (!transparent) viewer._makeOpaque(path);
+        }
+    }
+
+    function stopGlide() {
+        if (glide !== null) cancelAnimationFrame(glide.frame);
+        glide = null;
+    }
+
+    /** Glide from the pose now to `target` (leaders' values), eased, then `done()`. */
+    function glideTo(target, done = () => {}) {
+        stopGlide();
+        const from = Object.fromEntries(leaders().map((joint) => [joint.name, values[joint.name]]));
+        const goal = jointValues(mechanism, target);
+        const start = performance.now();
+        const step = (now) => {
+            const t = Math.min(1, (now - start) / GLIDE_MS);
+            // Ease in and out (cubic): no jolt at either end.
+            const eased = t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2;
+            const at = {};
+            for (const name in from) at[name] = from[name] + (goal[name] - from[name]) * eased;
+            pose(at);
+            if (t < 1) {
+                glide.frame = requestAnimationFrame(step);
+            } else {
+                glide = null;
+                done();
+            }
+        };
+        glide = { frame: requestAnimationFrame(step) };
+    }
+
+    function stopPlay() {
+        playing = false;
+        clearTimeout(holdTimer);
+        holdTimer = null;
+        stopGlide();
+    }
+
+    /** Glide through the configurations in list order, holding at each, until stopped. */
+    function play() {
+        stopPlay();
+        playing = true;
+        const next = () => {
+            if (!playing || mechanism === null) return;
+            const list = configurations();
+            const here = list.findIndex((entry) => entry.name === currentConfiguration());
+            const target = list[(here + 1) % list.length];
+            glideTo(target.values, () => {
+                if (playing) holdTimer = setTimeout(next, HOLD_MS);
+            });
+        };
+        next();
+        render();
+    }
+
+    // --------------------------------------------------------------------------
+    // Collisions
+    // --------------------------------------------------------------------------
+
+    /**
+     * Run the check after a pose change: now, and while changes keep coming
+     * (a drag, a glide) at most every CHECK_EVERY_MS, with a last check after
+     * the last change so the list ends on the final pose.
+     */
+    function scheduleCheck() {
+        if (!collisionsOn) return;
+        if (checkTimer !== null) {
+            checkAgain = true;
+            return;
+        }
+        check();
+        checkTimer = setTimeout(function again() {
+            checkTimer = null;
+            if (checkAgain) {
+                checkAgain = false;
+                check();
+                checkTimer = setTimeout(again, CHECK_EVERY_MS);
+            }
+        }, CHECK_EVERY_MS);
+    }
+
+    function check() {
+        const viewer = getViewer();
+        if (mechanism === null || typeof viewer?.checkCollisions !== "function") return;
+        // Pose-dependent parts are drawn as built, so they would collide with
+        // whatever moves through them: never part of the check.
+        pairs = viewer.checkCollisions({ ignore: mechanism.pose_dependent ?? [] });
+        renderPairs();
+    }
+
+    function setCollisions(on) {
+        collisionsOn = on;
+        clearTimeout(checkTimer);
+        checkTimer = null;
+        checkAgain = false;
+        pairs = [];
+        if (on) check();
+        else getViewer()?.clearCollisionTint?.();
+        render();
+    }
+
+    /**
+     * Show only the two parts of a colliding pair, as the context menu's
+     * "Hide all others" does for one; "Show all" there brings the rest back.
+     */
+    function isolate(pair) {
+        const viewer = getViewer();
+        if (viewer === null) return;
+        const states = {};
+        for (const path of Object.keys(viewer.getStates())) states[path] = pair.includes(path) ? [1, 1] : [0, 0];
+        viewer.setStates(states);
+        viewer.update?.(true);
+    }
+
+    // --------------------------------------------------------------------------
+    // Saved configurations
+    // --------------------------------------------------------------------------
+
+    /** Why `name` cannot name a saved configuration, or null. */
+    function whyNotName(name, renaming = null) {
+        if (name === "") return "A configuration needs a name";
+        if (name.toLowerCase() === AS_BUILT) return `"${AS_BUILT}" is the model as modelled; pick another name`;
+        if (agentPoses().some((entry) => entry.name === name)) return `"${name}" is the agent's configuration; pick another name`;
+        if (renaming !== null && name !== renaming && savedPoses().some((entry) => entry.name === name)) {
+            return `A saved configuration is already called "${name}"`;
+        }
+        return null;
+    }
+
+    function saveCurrent(name) {
+        const why = whyNotName(name);
+        if (why !== null) return say(why);
+        // Rounded as the panel shows them, so what is saved is what Felix read.
+        const saved = {};
+        for (const joint of leaders()) saved[joint.name] = Number(values[joint.name].toFixed(2));
+        send({ command: "tab", text: { action: "save_pose", id: tabId, name, values: saved, note: null } });
+        editing = null;
+        say(null);
+    }
+
+    function rename(name, newName) {
+        const why = whyNotName(newName, name);
+        if (why !== null) return say(why);
+        if (newName !== name) send({ command: "tab", text: { action: "rename_pose", id: tabId, name, new_name: newName } });
+        editing = null;
+        say(null);
+    }
+
+    function remove(name) {
+        send({ command: "tab", text: { action: "delete_pose", id: tabId, name } });
+    }
+
+    function say(text) {
+        notice = text;
+        render();
+    }
+
+    // --------------------------------------------------------------------------
+    // Drawing
+    // --------------------------------------------------------------------------
+
+    function make(tag, className, text) {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (text !== undefined) node.textContent = text;
+        return node;
+    }
+
+    function button(className, text, title, onClick) {
+        const node = make("button", className, text);
+        node.title = title;
+        node.addEventListener("click", (event) => {
+            event.stopPropagation();
+            onClick();
+        });
+        return node;
+    }
+
+    function unit(joint) {
+        return joint.kind === "prismatic" ? "mm" : "\u00b0";
+    }
+
+    /** The joints in tree order: each child right under its parent, its depth for the indent. */
+    function treeOrder() {
+        const order = [];
+        const visit = (parent, depth) => {
+            for (const joint of mechanism.joints) {
+                if (joint.parent !== parent) continue;
+                order.push([joint, depth]);
+                visit(joint.name, depth + 1);
+            }
+        };
+        visit(null, 0);
+        return order;
+    }
+
+    /** A user's own change to a joint: ends a glide or Play, then poses. */
+    function userSets(joint, value) {
+        if (!Number.isFinite(value)) return;
+        if (playing) {
+            stopPlay();
+            render();
+        }
+        stopGlide();
+        pose({ ...values, [joint.name]: value });
+    }
+
+    function jointRow(joint, depth) {
+        const row = make("div", "ocp-joint");
+        row.style.paddingLeft = `${depth * 14}px`;
+        const line = make("div", "ocp-joint-line");
+        const name = make("span", "ocp-joint-name", joint.name);
+        if (joint.note) name.title = joint.note;
+        line.append(name);
+        if (joint.follows !== null) {
+            // A follower has no slider: its value is its leader's times the ratio.
+            const value = make("span", "ocp-joint-follower");
+            line.append(value, make("span", "ocp-joint-unit", unit(joint)));
+            const ratio = formatValue(joint.follows.ratio);
+            line.append(make("span", "ocp-joint-follows", `follows ${joint.follows.joint} \u00d7${ratio}`));
+            row.append(line);
+            rows.set(joint.name, { follower: value });
+            return row;
+        }
+        const [lo, hi] = joint.limits;
+        const slider = make("input", "ocp-joint-slider");
+        slider.type = "range";
+        slider.min = String(lo);
+        slider.max = String(hi);
+        slider.step = joint.kind === "prismatic" ? "0.1" : "0.5";
+        slider.disabled = pausedBy !== null;
+        slider.addEventListener("input", () => userSets(joint, Number(slider.value)));
+        const field = make("input", "ocp-joint-value");
+        field.type = "number";
+        field.min = String(lo);
+        field.max = String(hi);
+        field.step = slider.step;
+        field.disabled = pausedBy !== null;
+        // On change, not on input: half-typed numbers ("-", "1") would jump the part.
+        field.addEventListener("change", () => userSets(joint, Number(field.value)));
+        line.append(slider, field, make("span", "ocp-joint-unit", unit(joint)));
+        row.append(line);
+        const [whyLo, whyHi] = joint.limit_notes ?? [null, null];
+        const limits = make("div", "ocp-joint-limits");
+        limits.append(
+            make("span", "", `${formatValue(lo)}${unit(joint)}${whyLo ? ` ${whyLo}` : ""}`),
+            make("span", "", `${whyHi ? `${whyHi} ` : ""}${formatValue(hi)}${unit(joint)}`)
+        );
+        row.append(limits);
+        rows.set(joint.name, { slider, field });
+        return row;
+    }
+
+    function configurationItem(entry, current) {
+        const item = make("li", `ocp-config ocp-config-${entry.kind}`);
+        item.classList.toggle("ocp-config-current", entry.name === current);
+        if (editing?.mode === "rename" && entry.kind === "saved" && editing.name === entry.name) {
+            item.append(nameField(entry.name, (text) => rename(entry.name, text)));
+            return item;
+        }
+        const label = button("ocp-config-name", entry.name, entry.note ?? `Go to "${entry.name}"`, () => {
+            stopPlay();
+            say(null);
+            glideTo(entry.values);
+        });
+        item.append(label);
+        if (entry.kind === "saved") {
+            item.append(make("span", "ocp-config-mark", "saved"));
+            item.append(
+                button("ocp-config-tool", "\u270e", "Rename", () => {
+                    editing = { mode: "rename", name: entry.name };
+                    render();
+                }),
+                button("ocp-config-tool", "\u00d7", "Delete", () => remove(entry.name))
+            );
+        }
+        configItems.push([entry, item]);
+        return item;
+    }
+
+    /** The inline name field of Save current and Rename: Enter takes it, Escape closes it. */
+    function nameField(initial, take) {
+        const field = make("input", "ocp-config-field");
+        field.type = "text";
+        field.value = initial;
+        field.placeholder = "name";
+        field.addEventListener("keydown", (event) => {
+            event.stopPropagation();
+            if (event.key === "Enter") take(field.value.trim());
+            if (event.key === "Escape") {
+                editing = null;
+                say(null);
+            }
+        });
+        queueMicrotask(() => {
+            field.focus();
+            field.select();
+        });
+        return field;
+    }
+
+    function renderPairs() {
+        const list = element.querySelector(".ocp-joints-pairs");
+        if (list === null) return;
+        list.replaceChildren();
+        const leaf = (path) => path.split("/").pop();
+        for (const pair of pairs) {
+            const item = make("li");
+            item.append(
+                button("ocp-joints-pair", `${leaf(pair[0])} \u00d7 ${leaf(pair[1])}`, `${pair[0]} \u00d7 ${pair[1]}: click to show only these two`, () =>
+                    isolate(pair)
+                )
+            );
+            list.append(item);
+        }
+        const count = element.querySelector(".ocp-joints-count");
+        if (count !== null) count.textContent = collisionsOn ? (pairs.length === 0 ? "none" : String(pairs.length)) : "";
+    }
+
+    /** Rebuild the panel: on a new model, a list change, a toggle. Slider moves only `update()`. */
+    function render() {
+        rows = new Map();
+        configItems = [];
+        element.replaceChildren();
+        if (mechanism === null) return;
+        const header = make("div", "ocp-joints-header");
+        header.append(
+            button("ocp-joints-title", `${collapsed ? "\u25b8" : "\u25be"} Joints`, collapsed ? "Show the joints" : "Fold the panel", () => {
+                collapsed = !collapsed;
+                render();
+            })
+        );
+        if (pausedBy !== null) {
+            header.append(make("span", "ocp-joints-paused", `paused: ${pausedBy}`));
+            header.title = "The poses step aside while explode, the model's animation or the compare moves run";
+        }
+        element.append(header);
+        if (collapsed) return;
+
+        const joints = make("div", "ocp-joints-list");
+        for (const [joint, depth] of treeOrder()) joints.append(jointRow(joint, depth));
+        element.append(joints);
+
+        const section = make("div", "ocp-joints-section");
+        section.append(make("span", "", "Configurations"));
+        const playButton = button("ocp-joints-play", playing ? "\u25a0 stop" : "\u25b6 play", playing ? "Stop" : "Glide through the configurations, in a loop", () =>
+            playing ? (stopPlay(), render()) : play()
+        );
+        playButton.classList.toggle("ocp-joints-on", playing);
+        section.append(playButton);
+        element.append(section);
+        const list = make("ul", "ocp-configs");
+        const current = currentConfiguration();
+        for (const entry of configurations()) list.append(configurationItem(entry, current));
+        element.append(list);
+        if (editing?.mode === "save") {
+            const saveRow = make("div", "ocp-joints-save");
+            saveRow.append(nameField("", (text) => saveCurrent(text)));
+            element.append(saveRow);
+        } else {
+            element.append(
+                button("ocp-joints-save-button", "+ save current", "Save the pose as a configuration of this tab", () => {
+                    editing = { mode: "save" };
+                    render();
+                })
+            );
+        }
+
+        const collisions = make("div", "ocp-joints-section");
+        const toggle = make("label", "ocp-joints-toggle");
+        const box = make("input");
+        box.type = "checkbox";
+        box.checked = collisionsOn;
+        box.addEventListener("change", () => setCollisions(box.checked));
+        toggle.append(box, " collisions");
+        toggle.title = "Tint parts red that cross now but not as built (pose-dependent parts left out)";
+        collisions.append(toggle, make("span", "ocp-joints-count"));
+        element.append(collisions, make("ul", "ocp-joints-pairs"));
+        renderPairs();
+        if (ghosted) {
+            const count = mechanism.pose_dependent.length;
+            element.append(make("div", "ocp-joints-hint", `${count} pose-dependent part${count === 1 ? "" : "s"} ghosted`));
+        }
+        if (notice !== null) element.append(make("div", "ocp-joints-notice", notice));
+        update();
+    }
+
+    /** The values on the sliders, fields and followers, and which configuration is current. */
+    function update() {
+        for (const [name, row] of rows) {
+            const value = values[name];
+            if (row.follower) {
+                row.follower.textContent = formatValue(value);
+                continue;
+            }
+            row.slider.value = String(value);
+            if (document.activeElement !== row.field) row.field.value = formatValue(value);
+        }
+        const current = currentConfiguration();
+        for (const [entry, item] of configItems) item.classList.toggle("ocp-config-current", entry.name === current);
+        // The ghosting started or ended: the line that says so comes or goes.
+        const hint = element.querySelector(".ocp-joints-hint");
+        if (!collapsed && rows.size > 0 && (hint !== null) !== ghosted) render();
+    }
+
+    // --------------------------------------------------------------------------
+    // What the page tells the panel
+    // --------------------------------------------------------------------------
+
+    function settle() {
+        clearTimeout(pendingTimer);
+        pendingTimer = null;
+        pending = null;
+        const callbacks = waiting;
+        waiting = [];
+        for (const callback of callbacks) callback();
+    }
+
+    /**
+     * A model was drawn (after the renderer has it, inside the same paint):
+     * pose it, or close the panel when it has no mechanism. `replay` is a
+     * model drawn for a version step, switch or reload (js/model-cache.js).
+     */
+    function modelArrived(shapes, { replay = false } = {}) {
+        arrivals += 1;
+        stopPlay();
+        stopGlide();
+        if (pending !== null) settle();
+        // clear() took the groups, so their ghosting, tint and pairs, with it.
+        ghosted = false;
+        pairs = [];
+        editing = null;
+        // The rows drawn for the last model, which pose() below would update.
+        rows = new Map();
+        configItems = [];
+        const next = shapes?.mechanism;
+        mechanism = Array.isArray(next?.joints) && next.joints.length > 0 ? next : null;
+        tabId = mechanism === null ? null : tabIdOf(shapes);
+        if (mechanism === null) {
+            render();
+            return;
+        }
+        const viewer = getViewer();
+        viewer?.setGroupPosesPauseListener?.((reason) => {
+            pausedBy = reason;
+            render();
+        });
+        let start = held ?? {};
+        const asked = mechanism.pose ?? null;
+        if (asked !== null && (!replay || held === null)) {
+            const resolved = resolvePose(asked);
+            if (resolved !== undefined) start = resolved;
+            else {
+                pending = asked;
+                pendingTimer = setTimeout(() => dropPending(), PENDING_MS);
+            }
+        }
+        held ??= {};
+        pose(start);
+        pausedBy = viewer?.groupPosesPausedBy?.() ?? null;
+        notice = null;
+        render();
+    }
+
+    function dropPending() {
+        if (pending === null) return;
+        notice = `No configuration "${pending}" in this tab: shown at the pose kept`;
+        settle();
+        render();
+    }
+
+    /** The server's `tabs` message: the saved configurations of every tab. */
+    function handleTabs(message) {
+        savedByTab = new Map((message.tabs ?? []).map((tab) => [tab.id, tab.saved_poses ?? []]));
+        if (mechanism === null) return;
+        editing = editing?.mode === "rename" && !savedPoses().some((entry) => entry.name === editing.name) ? null : editing;
+        if (pending !== null) {
+            const resolved = resolvePose(pending);
+            if (resolved === undefined) {
+                dropPending();
+                return;
+            }
+            pose(resolved);
+            settle();
+        }
+        render();
+    }
+
+    /**
+     * Run `callback` (a screenshot) once the show's pose is applied: now,
+     * or when the `tabs` message that may name its saved configuration came.
+     */
+    function whenSettled(callback) {
+        if (pending === null) callback();
+        else waiting.push(callback);
+    }
+
+    /**
+     * What Copy for agent appends while the pose is not as built:
+     * ` | pose: pitch=80 yaw=40`, with the configuration's name when it is at
+     * one (` | pose "task": pitch=80 yaw=40`); "" as built or without joints.
+     */
+    function agentSuffix() {
+        if (mechanism === null || isAsBuilt(mechanism, values)) return "";
+        const named = currentConfiguration();
+        const list = leaders()
+            .map((joint) => `${joint.name}=${formatValue(values[joint.name])}`)
+            .join(" ");
+        return named === null ? ` | pose: ${list}` : ` | pose "${named}": ${list}`;
+    }
+
+    /** For tests and the console: what the panel holds now. */
+    function state() {
+        return {
+            tab: tabId,
+            values: { ...values },
+            held: held === null ? null : { ...held },
+            current: mechanism === null ? null : currentConfiguration(),
+            pending,
+            pairs: pairs.map((pair) => [...pair]),
+            ghosted,
+            pausedBy,
+            playing,
+            arrivals
+        };
+    }
+
+    return { modelArrived, handleTabs, whenSettled, agentSuffix, state };
+}

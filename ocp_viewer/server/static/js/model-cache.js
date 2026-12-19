@@ -17,12 +17,18 @@
  *
  * A kept model loses its base64 once the renderer has decoded it (`compact`):
  * a page holds each model once, as typed arrays, and does not decode it again.
+ *
+ * `deliver` is told whether a model is a replay: drawn for a `model_ref` (a
+ * version step, a tab switch, a reload), from memory or asked for, rather than
+ * arriving as a new show. The Joints panel applies a show's `pose=` to new
+ * shows only (js/joints-panel.js), so a version step keeps Felix's pose.
  */
 
 /**
  * @param size    how many models to keep, the least recently drawn dropped first
  * @param request (key) => void: ask the server for the model `key`
- * @param deliver (message) => void: one message for the page to handle, parsed
+ * @param deliver (message, {replay}) => void: one message for the page to
+ *                handle, parsed; `replay` is true for a model drawn for a ref
  * @param compact (message) => void: called after a model was delivered, to
  *                drop what the renderer no longer needs from it
  * @returns {receive(message), reset(), keys()}
@@ -41,8 +47,8 @@ export function createModelCache({ size, request, deliver, compact = () => {} })
         while (models.size > size) models.delete(models.keys().next().value);
     }
 
-    function show(message) {
-        deliver(message);
+    function show(message, replay = false) {
+        deliver(message, { replay });
         compact(message);
     }
 
@@ -54,7 +60,7 @@ export function createModelCache({ size, request, deliver, compact = () => {} })
         const kept = models.get(message.key);
         if (kept !== undefined) {
             keep(message.key, kept);
-            show({ ...kept, config: message.config });
+            show({ ...kept, config: message.config }, true);
         } else {
             waiting = { key: message.key, config: message.config };
             request(message.key);
@@ -79,7 +85,7 @@ export function createModelCache({ size, request, deliver, compact = () => {} })
                 if (waiting !== null && waiting.key === key) {
                     const config = waiting.config;
                     waiting = null;
-                    show({ ...message, config });
+                    show({ ...message, config }, true);
                     drain();
                     return;
                 }

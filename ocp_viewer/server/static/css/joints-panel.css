@@ -1,0 +1,247 @@
+/* The Joints panel (js/joints-panel.js), over the bottom right of the view:
+   clear of the view cube above and of the compare bar, centred along the
+   bottom. In the compare bar's look, so the overlays read as one family.
+   Empty (no mechanism on screen), it takes no room at all. */
+
+#ocp_joints {
+    --ocp-joints-bg: rgba(255, 255, 255, 0.92);
+    --ocp-joints-fg: #333;
+    --ocp-joints-muted: #777;
+    --ocp-joints-border: #c8c8c8;
+    --ocp-joints-hover-bg: #ececec;
+    --ocp-joints-accent: #2a6fdb;
+    --ocp-joints-collision: #e00000;
+    position: fixed;
+    right: 14px;
+    bottom: 14px;
+    z-index: 20;
+    width: 330px;
+    /* Below the view cube and the tab strip, however many joints. */
+    max-height: calc(100vh - 290px);
+    overflow-y: auto;
+    padding: 4px 8px 6px;
+    border: 1px solid var(--ocp-joints-border);
+    border-radius: 6px;
+    background: var(--ocp-joints-bg);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.15);
+    font: 12px system-ui, sans-serif;
+    color: var(--ocp-joints-fg);
+    user-select: none;
+}
+
+#ocp_joints:empty {
+    display: none;
+}
+
+#ocp_joints.ocp-joints-dark {
+    --ocp-joints-bg: rgba(42, 42, 42, 0.92);
+    --ocp-joints-fg: #ddd;
+    --ocp-joints-muted: #999;
+    --ocp-joints-border: #555;
+    --ocp-joints-hover-bg: #3a3a3a;
+    --ocp-joints-accent: #6aa0ff;
+    --ocp-joints-collision: #ff5a5a;
+}
+
+#ocp_joints button {
+    padding: 1px 6px;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+#ocp_joints button:hover {
+    background: var(--ocp-joints-hover-bg);
+}
+
+.ocp-joints-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
+#ocp_joints .ocp-joints-title {
+    padding-left: 0;
+    font-weight: 600;
+}
+
+.ocp-joints-paused {
+    color: var(--ocp-joints-muted);
+    font-style: italic;
+}
+
+/* A joint: its name, slider, value and unit on one line, the limits under it. */
+.ocp-joint {
+    margin-top: 4px;
+}
+
+.ocp-joint-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.ocp-joint-name {
+    flex: 0 0 52px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ocp-joint-slider {
+    flex: 1 1 auto;
+    min-width: 60px;
+    margin: 0;
+    accent-color: var(--ocp-joints-accent);
+}
+
+.ocp-joint-value {
+    width: 52px;
+    padding: 1px 3px;
+    border: 1px solid var(--ocp-joints-border);
+    border-radius: 3px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: right;
+}
+
+.ocp-joint-unit {
+    flex: 0 0 18px;
+    color: var(--ocp-joints-muted);
+}
+
+.ocp-joint-follower {
+    margin-left: auto;
+    font-variant-numeric: tabular-nums;
+}
+
+.ocp-joint-follows {
+    color: var(--ocp-joints-muted);
+    font-style: italic;
+}
+
+/* Under the slider: each end's value and why the joint stops there. */
+.ocp-joint-limits {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    margin: 1px 0 0 58px;
+    font-size: 10.5px;
+    color: var(--ocp-joints-muted);
+}
+
+.ocp-joints-section {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 8px;
+    padding-top: 4px;
+    border-top: 1px solid var(--ocp-joints-border);
+    color: var(--ocp-joints-muted);
+}
+
+#ocp_joints .ocp-joints-on {
+    background: var(--ocp-joints-accent);
+    color: #fff;
+}
+
+.ocp-configs,
+.ocp-joints-pairs {
+    margin: 2px 0 0;
+    padding: 0;
+    list-style: none;
+}
+
+.ocp-config {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+}
+
+#ocp_joints .ocp-config-name {
+    flex: 1 1 auto;
+    overflow: hidden;
+    text-align: left;
+    text-overflow: ellipsis;
+}
+
+/* The configuration the pose is at: a bar in the accent colour. */
+#ocp_joints .ocp-config-current .ocp-config-name {
+    box-shadow: inset 3px 0 0 var(--ocp-joints-accent);
+    font-weight: 600;
+}
+
+.ocp-config-built .ocp-config-name {
+    font-style: italic;
+}
+
+.ocp-config-mark {
+    padding: 0 4px;
+    border: 1px solid var(--ocp-joints-border);
+    border-radius: 8px;
+    font-size: 10px;
+    color: var(--ocp-joints-muted);
+}
+
+/* Rename and delete, shown on the hovered saved configuration only. */
+#ocp_joints .ocp-config-tool {
+    visibility: hidden;
+    padding: 0 4px;
+}
+
+.ocp-config:hover .ocp-config-tool {
+    visibility: visible;
+}
+
+.ocp-config-field {
+    flex: 1 1 auto;
+    width: 100%;
+    box-sizing: border-box;
+    padding: 1px 4px;
+    border: 1px solid var(--ocp-joints-accent);
+    border-radius: 3px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+}
+
+.ocp-joints-save {
+    margin-top: 2px;
+}
+
+#ocp_joints .ocp-joints-save-button {
+    margin-top: 2px;
+    color: var(--ocp-joints-muted);
+}
+
+.ocp-joints-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    color: var(--ocp-joints-fg);
+    cursor: pointer;
+}
+
+.ocp-joints-count {
+    color: var(--ocp-joints-muted);
+}
+
+#ocp_joints .ocp-joints-pair {
+    color: var(--ocp-joints-collision);
+}
+
+.ocp-joints-hint,
+.ocp-joints-notice {
+    margin-top: 4px;
+    font-size: 11px;
+    color: var(--ocp-joints-muted);
+}
+
+.ocp-joints-notice {
+    color: var(--ocp-joints-collision);
+}

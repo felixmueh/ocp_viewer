@@ -33,6 +33,7 @@ limitations under the License.
         <link rel="stylesheet" href="./static/css/three-cad-viewer.css" />
         <link rel="stylesheet" href="./static/css/tab-strip.css" />
         <link rel="stylesheet" href="./static/css/compare-bar.css" />
+        <link rel="stylesheet" href="./static/css/joints-panel.css" />
         <script type="module" src="static/js/three-cad-viewer.esm.js"></script>
         <script type="module" srv="static/js/comms.js"></script>
         <script type="module">
@@ -42,6 +43,7 @@ limitations under the License.
             import { createTabStrip } from "./static/js/tab-strip.js";
             import { createCompareBar, movesOf, splitOf } from "./static/js/compare-bar.js";
             import { createModelCache } from "./static/js/model-cache.js";
+            import { createJointsPanel } from "./static/js/joints-panel.js";
 
             // The page is ocp-viewer-core's, the same one ocp_vscode's webview
             // builds. What is left here is how this host starts: the settings
@@ -127,6 +129,33 @@ limitations under the License.
                 render(...args) {
                     super.render(...args);
                     if (moves !== null) playMoves();
+                }
+
+                // Copy for agent (the context menu's line) says the pose
+                // the Joints panel holds when it is not as built:
+                // `| pose: pitch=80 yaw=40`. The renderer writes the line and
+                // copies it in one call, with no hook for a host's part, so
+                // the copy is caught on its way to the clipboard: the copy
+                // event of its textarea, or the async clipboard it falls back
+                // to. TODO: a host suffix in three-cad-viewer's agentReference.
+                _copyForAgent(target) {
+                    const suffix = joints.agentSuffix();
+                    if (suffix === "") return super._copyForAgent(target);
+                    const onCopy = (event) => {
+                        if (!(event.target instanceof HTMLTextAreaElement)) return;
+                        event.clipboardData.setData("text/plain", event.target.value + suffix);
+                        event.preventDefault();
+                    };
+                    const clipboard = navigator.clipboard;
+                    const writeText = clipboard?.writeText;
+                    document.addEventListener("copy", onCopy, true);
+                    if (clipboard) clipboard.writeText = (text) => writeText.call(clipboard, text + suffix);
+                    try {
+                        return super._copyForAgent(target);
+                    } finally {
+                        document.removeEventListener("copy", onCopy, true);
+                        if (clipboard) delete clipboard.writeText;
+                    }
                 }
             }
 
@@ -214,6 +243,26 @@ limitations under the License.
             }
             window.addEventListener("resize", () => page.resize(), true);
 
+            // The Joints panel over the bottom right of the view
+            // (static/js/joints-panel.js), open while the model on screen
+            // has joints. With the strip hidden (`?tabs=0`, a page for
+            // screenshots) it is hidden too, but still poses the model.
+            const jointsElement = document.getElementById("ocp_joints");
+            jointsElement.classList.toggle("ocp-joints-dark", dark);
+            if (!withTabs) jointsElement.style.display = "none";
+            const joints = createJointsPanel({
+                element: jointsElement,
+                send: (message) => comms.sendStatus(message),
+                getViewer: () => pageViewer
+            });
+            // For tests and the browser console: the viewer, the panel, and
+            // a status message to the server as the page sends one.
+            window.ocpViewerPage = {
+                viewer: () => pageViewer,
+                joints,
+                send: (message) => comms.sendStatus(message)
+            };
+
             function handleTabs(message) {
                 if (linkNotice !== null) {
                     message.notice ??= linkNotice;
@@ -221,6 +270,7 @@ limitations under the License.
                 }
                 tabStrip.handle(message);
                 compareBar.handle(message.compare);
+                joints.handleTabs(message);
                 // The renderer finds the split's groups in whatever
                 // model it has, so this may come before or after the
                 // composed scene; the divider keeps its place meanwhile.
@@ -245,10 +295,24 @@ limitations under the License.
                 // applies after it paint once (Viewer.batchUpdates). Only
                 // models: a screenshot reads the canvas within its message.
                 // The first model builds the viewer, so has none to batch on.
-                deliver: (message) =>
-                    message.type !== "data" || pageViewer === null
-                        ? page.handleMessage(message)
-                        : pageViewer.batchUpdates(() => page.handleMessage(message)),
+                //
+                // The Joints panel poses a model right after it is drawn,
+                // in the same paint, so a screenshot that follows sees the
+                // pose; one that comes while the show's pose waits for its
+                // saved configuration waits with it.
+                deliver: (message, { replay }) => {
+                    if (message.type === "screenshot") {
+                        joints.whenSettled(() => page.handleMessage(message));
+                        return;
+                    }
+                    const draw = () => {
+                        page.handleMessage(message);
+                        if (message.type === "data") joints.modelArrived(message.data?.shapes, { replay });
+                        else if (message.type === "clear") joints.modelArrived(null);
+                    };
+                    if (message.type !== "data" || pageViewer === null) draw();
+                    else pageViewer.batchUpdates(draw);
+                },
                 // The renderer decoded the model's base64 into the tree it
                 // holds (`decodeInstancedFormat` resolves the refs in place):
                 // the kept model keeps that tree, not the base64.
@@ -283,5 +347,6 @@ limitations under the License.
         <div id="ocp_tabs"></div>
         <div id="cad_viewer"></div>
         <div id="ocp_compare"></div>
+        <div id="ocp_joints"></div>
     </body>
 </html>
