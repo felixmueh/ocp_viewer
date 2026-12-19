@@ -43,7 +43,10 @@ from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from typing import Any
 
+from ocp_viewer_core.comms import is_pytest
 from ocp_viewer_core.show import Viewer
+
+from ocp_viewer.mechanism import check_mechanism, resolve_mechanism
 
 __all__ = ["Dim", "Highlight", "Label", "encode_annotations"]
 
@@ -394,6 +397,17 @@ Parts (ocp_viewer):
                 colour. A name or a list: globs on the part's name or its tree path, whose
                 end may be given ("axis/rail"); a group's name takes its whole subtree.
                 Default: none. (`transparent=` above is the toolbar's state, for all parts.)
+
+Joints (ocp_viewer), which the viewer's Joints panel moves:
+    joints:     [Joint(name, parts, axis, origin, at, limits, kind=, parent=, limit_notes=,
+                follows=, note=)]: parts are globs as for see_through; axis and origin in
+                model coordinates as shown; at is the value as built (deg or mm)
+    poses:      Named configurations: [Pose("task", pitch=80, yaw=40, note=...)]
+    pose:       The configuration to start in: a pose's name (the agent's, or one saved
+                in the viewer's tab) or joint values {"pitch": 80}. Default: the page
+                keeps its current pose, joint by joint.
+    pose_dependent: Globs of parts correct only as built (cables, springs): ghosted at
+                other poses and left out of the collision check.
 """
 
 
@@ -414,6 +428,8 @@ class AnnotatingViewer(Viewer):
     _new_version: bool | str | None = None
     # The globs of `show(see_through=)`, or None: their leaves get `see_through`.
     _see_through: list[str] | None = None
+    # `show(joints=, ...)` checked, its globs not yet resolved (mechanism.py), or None.
+    _mechanism: dict | None = None
 
     def _tessellate(self, *cad_objs, **kwargs):
         result = super()._tessellate(*cad_objs, **kwargs)
@@ -427,6 +443,8 @@ class AnnotatingViewer(Viewer):
             result[1]["new_version"] = self._new_version
         if self._see_through:
             mark_see_through(result[1], self._see_through)
+        if self._mechanism:
+            result[1]["mechanism"] = resolve_mechanism(result[1], self._mechanism, _names_node)
         return result
 
 
@@ -465,6 +483,42 @@ def mark_see_through(shapes: dict, patterns: list[str]) -> None:
         warnings.warn(f"see_through: no part is named {', '.join(map(repr, unused))}")
 
 
+MECHANISM_KEYWORDS = ("joints", "poses", "pose", "pose_dependent")
+
+
+def _check_saved_pose(mechanism, project, scene, port):
+    """Raise if `pose=` names neither an agent's pose nor a configuration saved in the show's tab.
+
+    Saved configurations live in the viewer (server/tabs.py), so it is asked,
+    on the port the show goes to. With no viewer answering, the name is sent
+    as it is and the page resolves what it can (spec: the page resolves a
+    name; this check only catches an agent's typo early). Not asked in the
+    core's offline test mode unless a port is given: finding a port there
+    could prompt for one.
+    """
+    name = mechanism["pose"]
+    if any(p["name"] == name for p in mechanism["poses"]):
+        return
+    if is_pytest() and port is None:
+        return
+    from ocp_viewer.show import ask_saved_poses  # show.py imports this module
+
+    answer = ask_saved_poses(project=project, scene=scene or "show", port=port)
+    if answer is None:
+        return
+    if answer.get("ok"):
+        saved = [p["name"] for p in answer.get("poses", [])]
+    elif answer.get("tab_exists") is False:
+        saved = []  # a tab the show makes now has saved nothing yet
+    else:
+        return
+    if name not in saved:
+        agents = [p["name"] for p in mechanism["poses"]]
+        raise ValueError(
+            f"pose={name!r} names no pose: the agent's are {agents}, the tab's saved ones {saved}"
+        )
+
+
 def with_annotations(viewer):
     """`viewer.show`, taking the annotation keywords too."""
     core_show = viewer.show
@@ -482,6 +536,10 @@ def with_annotations(viewer):
         project=None,
         new_version=False,
         see_through=None,
+        joints=None,
+        poses=None,
+        pose=None,
+        pose_dependent=None,
         **kwargs,
     ):
         if scene is not None and not (isinstance(scene, str) and scene != ""):
@@ -496,6 +554,9 @@ def with_annotations(viewer):
             isinstance(see_through, (list, tuple)) and all(isinstance(p, str) and p for p in see_through)
         ):
             raise ValueError(f"see_through= names parts: a name or glob, or a list of them, not {see_through!r}")
+        mechanism = check_mechanism(joints, poses, pose, pose_dependent)
+        if mechanism is not None and isinstance(pose, str):
+            _check_saved_pose(mechanism, project, scene, kwargs.get("port"))
         viewer._annotations = encode_annotations(
             dims, labels, highlight, caption, scale_bar, text_scale
         )
@@ -503,6 +564,7 @@ def with_annotations(viewer):
         viewer._project = project
         viewer._new_version = new_version or None
         viewer._see_through = list(see_through) if see_through else None
+        viewer._mechanism = mechanism
         try:
             return core_show(*cad_objs, **kwargs)
         finally:
@@ -511,12 +573,13 @@ def with_annotations(viewer):
             viewer._project = None
             viewer._new_version = None
             viewer._see_through = None
+            viewer._mechanism = None
 
     signature = inspect.signature(core_show)
     params = list(signature.parameters.values())
     extra = [
         inspect.Parameter(name, inspect.Parameter.KEYWORD_ONLY, default=None)
-        for name in (*ANNOTATION_KEYWORDS, "scene", "project", "see_through")
+        for name in (*ANNOTATION_KEYWORDS, "scene", "project", "see_through", *MECHANISM_KEYWORDS)
     ] + [inspect.Parameter("new_version", inspect.Parameter.KEYWORD_ONLY, default=False)]
     # help() and inspect read it; a function object takes any attribute
     show.__signature__ = signature.replace(  # ty: ignore[unresolved-attribute]

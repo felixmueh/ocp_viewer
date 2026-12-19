@@ -58,6 +58,13 @@ connection: the model message names it (`data.shapes.scene`, and
 `data.shapes.project`), and the backend model that `show()` sends right after
 it belongs to the same tab. `ui` configs and clears are for the tab on screen.
 
+A tab also keeps the configurations Felix saved in its Joints panel
+(`Tab.saved_poses`, `.scratch/viewer-joints/spec.md`): they belong to the
+tab, not to a version, so a new show into the tab keeps them, as does a
+version step. The page sends save, rename and delete (sockets.py, `_tab`)
+and is sent them with the strip (`describe`); agents read them back
+(sockets.py, `_poses`).
+
 The tabs, with their versions, are kept on disk and come back after a
 restart (tab_store.py, `restore`); the pins are not.
 
@@ -212,6 +219,9 @@ class Tab:
     changed: bool = False
     # When its scene last arrived, in models since the viewer started.
     updated: int = 0
+    # The configurations Felix saved, in the order he saved them:
+    # {"name", "values": {joint: number}, "note": str | None, "time": epoch s}.
+    saved_poses: list[dict] = field(default_factory=list)
 
     @property
     def scene(self):
@@ -252,6 +262,39 @@ class Tab:
             on_screen = self.versions[self.version_index]
             title += f" ({self.version_index + 1}/{len(self.versions)} {on_screen.describe()})"
         return title
+
+    # -- saved configurations ---------------------------------------------------
+    #
+    # Each returns None, or why it did nothing, for the page to say. The
+    # values are not checked against the model's joints: the server does not
+    # read the mechanism (models are relayed as they came), and a saved pose
+    # outlives the joints it names, as the page's pose kept by joint name does.
+
+    def save_pose(self, name, values, note, now):
+        """Save the configuration `name`, replacing one of that name in its place."""
+        pose = {"name": name, "values": values, "note": note, "time": now}
+        for index, saved in enumerate(self.saved_poses):
+            if saved["name"] == name:
+                self.saved_poses[index] = pose
+                return
+        self.saved_poses.append(pose)
+        return
+
+    def rename_pose(self, name, new_name):
+        if any(saved["name"] == new_name for saved in self.saved_poses if saved["name"] != name):
+            return f"a configuration is already named {new_name!r}"
+        for saved in self.saved_poses:
+            if saved["name"] == name:
+                saved["name"] = new_name
+                return None
+        return f"no configuration is named {name!r}"
+
+    def delete_pose(self, name):
+        kept = [saved for saved in self.saved_poses if saved["name"] != name]
+        if len(kept) == len(self.saved_poses):
+            return f"no configuration is named {name!r}"
+        self.saved_poses = kept
+        return None
 
     def keep_new_version(self, scene, name, now, pinned=()):
         """Put `scene` on top as the newest version; drop the oldest beyond `MAX_VERSIONS`.
@@ -741,6 +784,7 @@ class Tabs:
                     ],
                     "version": tab.version_index,
                     "pin": self.pin_letter(tab.name),
+                    "saved_poses": tab.saved_poses,
                 }
                 for tab in self._tabs.values()
             ],

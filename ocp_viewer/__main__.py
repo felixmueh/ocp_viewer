@@ -4,6 +4,9 @@ Every option is a viewer setting, and click hands us a value for all of them
 whether the user typed one or not - so `track_param` records which were
 actually set, and only those override the config file. That is the whole reason
 the callback exists.
+
+`main` is a group only for the subcommands that ask a running viewer
+something (`poses`); without one, it runs the viewer, as it always did.
 """
 
 #
@@ -22,7 +25,10 @@ the callback exists.
 # limitations under the License.
 #
 
+import sys
+
 import click
+import orjson
 import yaml
 from click.core import ParameterSource
 
@@ -59,7 +65,7 @@ def track_param(ctx, param, value):
     return value
 
 
-@click.command()
+@click.group(invoke_without_command=True)
 @click.option(
     "--create_configfile",
     is_flag=True,
@@ -367,11 +373,14 @@ def track_param(ctx, param, value):
 )
 @click.pass_context
 def main(ctx, **kwargs):
-    """Write a config file, or run the viewer.
+    """Write a config file, or run the viewer; `poses` asks a running viewer instead.
 
     `ctx.params_set` rather than `kwargs`: it holds the options the user
     actually gave, and the config file fills in the rest.
     """
+
+    if ctx.invoked_subcommand is not None:
+        return
 
     if kwargs.get("create_configfile"):
         print(f"Created config file {write_config_file()}")
@@ -387,6 +396,30 @@ def main(ctx, **kwargs):
         return
 
     serve(ctx.params_set)
+
+
+@main.command()
+@click.option("--project", default=None, help="The tab's project, as show(project=) names it")
+@click.option("--scene", default=None, help="The tab, as show(scene=) names it")
+@click.option("--port", type=click.INT, default=None, help="The running viewer's port (default: the one show() finds)")
+def poses(project, scene, port):
+    """Print the configurations saved in a viewer tab, as JSON.
+
+    Without --project and --scene, the tab on screen; with --project alone,
+    the tab that project last had on screen. Prints the viewer's answer:
+    {"tab", "project", "scene", "closed", "poses": [{"name", "values", "note",
+    "time"}]}, where each pose's values go to show(pose=...) as they are.
+    """
+    from ocp_viewer.comms import comms
+    from ocp_viewer.show import ask_saved_poses
+
+    answer = ask_saved_poses(project, scene, port)
+    if answer is None:
+        raise click.ClickException(f"No viewer answered on port {port or comms.port}")
+    if not answer.get("ok"):
+        raise click.ClickException(answer.get("error") or "The viewer has no such tab")
+    answer = {key: value for key, value in answer.items() if key not in ("command", "ok")}
+    sys.stdout.write(orjson.dumps(answer, option=orjson.OPT_INDENT_2).decode("utf-8") + "\n")
 
 
 if __name__ == "__main__":

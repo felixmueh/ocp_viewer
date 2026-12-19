@@ -44,6 +44,7 @@ __all__ = [
     "remove_object",
     "reset_show",
     "save_screenshot",
+    "saved_poses",
     "set_colormap",
     "show",
     "show_all",
@@ -92,6 +93,42 @@ def open_file(path, port=None):
         raise RuntimeError(f"No viewer answered on port {port or comms.port}")
     if not answer.get("ok"):
         raise RuntimeError(answer.get("error") or f"The viewer could not open {absolute}")
+
+
+def ask_saved_poses(project=None, scene=None, port=None):
+    """The viewer's answer about a tab's saved configurations, or None when no viewer answered.
+
+    The answer (server/sockets.py, `_poses`): `{"command": "poses", "ok": true,
+    "tab": id, "project": P, "scene": S, "closed": bool, "poses": [{"name",
+    "values", "note", "time"}, ...]}`, or `{"command": "poses", "ok": false,
+    "error": why, "tab_exists": false}`. Neither project nor scene asks about
+    the tab on screen; a project alone about the tab it last had on screen.
+    """
+    request = {"type": "poses", "project": project, "scene": scene}
+    answer = comms._send(request, MessageType.COMMAND, port=port)
+    # A viewer that is not running gives the core's stand-in config, and one
+    # from before this command an answer of another kind.
+    if not isinstance(answer, dict) or answer.get("command") != "poses":
+        return None
+    return answer
+
+
+def saved_poses(project=None, scene=None, port=None):
+    """The configurations Felix saved in a viewer tab: `[{"name", "values", "note", "time"}, ...]`.
+
+    `values` are joint values by joint name, as `show(pose=...)` takes them;
+    `time` is when it was saved (seconds since the epoch). The tab is
+    `scene` in `project`, as `show(scene=, project=)` names it; with neither,
+    the tab on screen; with a project alone, the tab that project last had on
+    screen. A closed tab still kept answers too. Raises RuntimeError when no
+    viewer answers or there is no such tab.
+    """
+    answer = ask_saved_poses(project, scene, port)
+    if answer is None:
+        raise RuntimeError(f"No viewer answered on port {port or comms.port}")
+    if not answer.get("ok"):
+        raise RuntimeError(answer.get("error") or "The viewer has no such tab")
+    return answer["poses"]
 
 
 # The core's Animation, bound like the show family: `Animation()` constructs

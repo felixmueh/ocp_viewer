@@ -27,6 +27,8 @@ that registers later (`scene.py`).
 # limitations under the License.
 #
 
+import math
+import time
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -38,7 +40,7 @@ from .compare import MODES
 from .scene import CAMERA_KEYS, KEEP, ascii_json, keyed, model_by_key
 from .screenshot import save_png_data_url
 from .tab_store import CLOSED_KEPT_DAYS
-from .tabs import BY_PAGE
+from .tabs import BY_PAGE, DEFAULT, project_name, scene_name, tab_id
 
 # The first byte of every message. `MessageType` is the shared vocabulary; this
 # is how it is spelled on this wire.
@@ -306,9 +308,50 @@ def _command(viewer, ws, payload):
         error = viewer.files.open(str(cmd.get("path", "")))
         ws.send(orjson.dumps({"command": "open", "ok": error is None, "error": error}))
 
+    elif isinstance(cmd, dict) and cmd.get("type") == "poses":
+        viewer.log("Received poses command")
+        ws.send(orjson.dumps(_poses(viewer, cmd.get("project"), cmd.get("scene"))))
+
     elif isinstance(cmd, dict) and cmd.get("type") == "set_relative_time":
         viewer.log("Received set_relative_time command")
         _to_browser(viewer, payload)
+
+
+def _poses(viewer, project, scene):
+    """The answer to an agent asking for a tab's saved configurations (`ocp_viewer.saved_poses`).
+
+    The tab is `scene` in `project`; with neither, the tab on screen; with a
+    project alone, the tab it last had on screen (`Tabs.project_tab`). A
+    closed tab still kept answers from its record, marked `closed`.
+    """
+    with viewer.scene_lock:
+        tabs = viewer.tabs
+        if scene is None and project is None:
+            name = tabs.active
+        elif scene is None:
+            name = tabs.project_tab(project)
+        else:
+            name = tab_id(project, scene)
+        tab = tabs.get(name) if name is not None else None
+        if tab is not None:
+            poses, closed = tab.saved_poses, False
+        else:
+            poses, closed = (None if name is None else viewer.store.saved_poses_of_closed(name)), True
+        if poses is None:
+            if scene is None:
+                where = "on screen" if project is None else f"in the project {project!r}"
+            else:
+                where = f"{scene!r} in the project {project!r}"
+            return {"command": "poses", "ok": False, "tab_exists": False, "error": f"the viewer has no tab {where}"}
+        return {
+            "command": "poses",
+            "ok": True,
+            "tab": name,
+            "project": tab.project if tab is not None else project,
+            "scene": tab.shown_as if tab is not None else scene,
+            "closed": closed,
+            "poses": poses,
+        }
 
 
 def _register(viewer, ws, payload="{}"):
@@ -357,7 +400,20 @@ def _model(viewer, ws, payload):
         toolbar = viewer.compare.describe(viewer.tabs) if comparing else None
         tab = viewer.tabs.active_tab()
         measured = tab.backend if tab is not None else None
+        # A show into the name of a closed tab makes a fresh tab (tab_store.py,
+        # `_prune`), which takes over what Felix saved in the closed one:
+        # closing a tab to tidy the strip must not lose his configurations.
+        carried = None
+        if isinstance(message, dict) and message.get("type") == "data":
+            target = tab_id(project_name(message), scene_name(message) or DEFAULT)
+            if target not in viewer.tabs:
+                carried = viewer.store.saved_poses_of_closed(target)
         relay, kept, changed = viewer.tabs.take_data(payload, message)
+        if carried:
+            fresh = viewer.tabs.get(target)
+            if fresh is not None and not fresh.saved_poses:
+                fresh.saved_poses = [dict(pose, values=dict(pose["values"])) for pose in carried]
+                changed = True
         tab = viewer.tabs.active_tab()
         if not comparing and tab is not None and tab.backend is not None and tab.backend is not measured:
             # The model's backend model arrived first (`Tabs.take_backend`).
@@ -462,7 +518,11 @@ def _tab(viewer, request):
     `{"action": "split", "position": share}`, where Felix left split's divider (0 to 1 from the left),
     or `{"action": "changes", "shown": bool}`, the diff's shape changes drawn red and green, or grey,
     or `{"action": "animate", "on": bool}`, the diff's moves animated on every page, or not,
-    or `{"action": "reopen", "id": name}`, a closed tab brought back, the most recently closed without an id.
+    or `{"action": "reopen", "id": name}`, a closed tab brought back, the most recently closed without an id,
+    or a saved configuration of the tab `id` changed from the Joints panel (`_saved_pose`):
+    `{"action": "save_pose", "id": name, "name": pose, "values": {joint: number}, "note": text | null}`,
+    `{"action": "rename_pose", "id": name, "name": pose, "new_name": pose}`,
+    `{"action": "delete_pose", "id": name, "name": pose}`.
 
     A project in the strip's top row is selected by its tab: the strip sends
     the id the `tabs` message gave the project.
@@ -470,6 +530,9 @@ def _tab(viewer, request):
     action = request.get("action") if isinstance(request, dict) else None
     if action == "open":
         viewer.files.open_in_background(str(request.get("path", "")))
+        return
+    if action in ("save_pose", "rename_pose", "delete_pose"):
+        _saved_pose(viewer, action, request)
         return
     if action == "reopen":
         # The menu names the tab; the `u` key leaves it to the server.
@@ -547,6 +610,55 @@ def _tab(viewer, request):
         # The order, the tab and version on screen and the projects' cameras
         # are kept for a restart.
         viewer.store.save()
+
+
+def _saved_pose(viewer, action, request):
+    """Save, rename or delete a configuration of the tab `request["id"]`, and send every page the strip.
+
+    The tab is named, not taken as the one on screen, so a switch that
+    crosses the message does not save into the wrong tab. A malformed request
+    is dropped with a warning, as other tab actions are; one that cannot be
+    done (a rename onto a taken name, a name that is not there) comes back to
+    the page as the `tabs` message's notice.
+    """
+    name = request.get("name")
+    if not isinstance(name, str) or name.strip() == "":
+        print(f"Warning: {action} needs the configuration's name, not {name!r}")
+        return
+    if action == "save_pose":
+        values = request.get("values")
+        if not isinstance(values, dict) or not all(
+            isinstance(joint, str)
+            and isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and math.isfinite(value)
+            for joint, value in values.items()
+        ):
+            print(f"Warning: save_pose needs joint values by name, not {values!r}")
+            return
+        note = request.get("note")
+        if note is not None and not isinstance(note, str):
+            print(f"Warning: save_pose takes a text as its note, not {note!r}")
+            return
+    if action == "rename_pose":
+        new_name = request.get("new_name")
+        if not isinstance(new_name, str) or new_name.strip() == "":
+            print(f"Warning: rename_pose needs the new name, not {new_name!r}")
+            return
+    with viewer.scene_lock:
+        tab = viewer.tabs.get(request.get("id"))
+        if tab is None:
+            print(f"Warning: {action} names no open tab: {request.get('id')!r}")
+            return
+        if action == "save_pose":
+            why_not = tab.save_pose(name, {joint: float(v) for joint, v in values.items()}, note, time.time())
+        elif action == "rename_pose":
+            why_not = tab.rename_pose(name, new_name)
+        else:
+            why_not = tab.delete_pose(name)
+        if why_not is None:
+            viewer.store.save()
+        send_tabs(viewer, why_not)
 
 
 def _follow_compare(viewer):

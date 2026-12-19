@@ -67,7 +67,9 @@ from .tabs import FILE, OTHER, FileSignature, Tab, Version
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "ocp_viewer"
 
 # The format of a stored tab. A change to what a tab entry or a message file
-# holds that an older viewer would misread raises it.
+# holds that an older viewer would misread raises it. Not raised for a key
+# added that an older viewer ignores, such as `saved_poses`: raising it would
+# drop every kept tab on the update. An entry without the key reads as none.
 FORMAT = 1
 
 # How long a closed tab is kept on disk.
@@ -297,6 +299,12 @@ class TabStore:
         self._closed = [
             record for record in self._closed if record.closed_at >= horizon and record.name not in open_tabs
         ]
+
+    def saved_poses_of_closed(self, name):
+        """The configurations saved in the closed tab `name`, or None when no such tab is kept; under the scene lock."""
+        self._prune()
+        record = next((record for record in reversed(self._closed) if record.name == name), None)
+        return None if record is None else record.tab.saved_poses
 
     def take_closed(self, name):
         """The closed tab `name` as a Tab again, and its old place in its project's row: (Tab, row), or None.
@@ -543,6 +551,9 @@ def _entry(tab, signature):
         # A file tab's file at its last load (a FileSignature, as a list),
         # which tells whether it changed while the viewer was not running.
         "file": None if signature is None else list(signature),
+        # The configurations Felix saved (`Tab.saved_poses`), copied: the
+        # writer encodes them outside the scene lock.
+        "saved_poses": [dict(pose, values=dict(pose["values"])) for pose in tab.saved_poses],
     }
 
 
@@ -559,6 +570,9 @@ def _tab_named_by(entry, **contents):
         path=Path(path) if path is not None else None,
         project=entry["project"],
         shown_as=entry["shown_as"],
+        # Kept also on a closed tab's light record: a show into its name
+        # takes them over (sockets.py, `_model`).
+        saved_poses=entry.get("saved_poses", []),
         **contents,
     )
 

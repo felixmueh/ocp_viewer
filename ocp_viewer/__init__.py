@@ -54,6 +54,7 @@ from ._version import __version__
 from .annotations import Dim, Highlight, Label
 from .comms import *
 from .config import *
+from .mechanism import Joint, Pose
 from .show import *
 
 # The union of the star-imported __all__s plus the explicit imports above, so
@@ -70,8 +71,10 @@ __all__ = [
     "GoldenRatioColormap",
     "Highlight",
     "ImageFace",
+    "Joint",
     "Label",
     "ListedColorMap",
+    "Pose",
     "Render",
     "SeededColormap",
     "SegmentedColorMap",
@@ -100,6 +103,7 @@ __all__ = [
     "reset_defaults",
     "reset_show",
     "save_screenshot",
+    "saved_poses",
     "select_edge",
     "select_edges",
     "select_face",
