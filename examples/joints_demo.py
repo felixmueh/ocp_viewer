@@ -40,13 +40,12 @@ def gimbal(head_length=40):
             named(Pos(0, 0, 90) * (Rot(90, 0, 0) * Cylinder(9, 28)), "hub", "#3f7fd0"),
         ],
     )
-    # The yaw axis: along z through the arm's tip. The neck stops short of
-    # the beam: faces flush across two joints read as crossing once one turns
-    # (the renderer's collision check, SESSION.md).
+    # The yaw axis: along z through the arm's tip. The neck ends flush on the
+    # beam's underside: touching, so turning the head is no collision.
     head = Compound(
         label="head",
         children=[
-            named(Pos(55, 0, 77.5) * Cylinder(8, 16), "neck", "#e0a030"),
+            named(Pos(55, 0, 78) * Cylinder(8, 16), "neck", "#e0a030"),
             named(Pos(55 + head_length / 2 - 8, 0, 63.5) * Box(head_length, 18, 12), "lamp", "#e0a030"),
         ],
     )
