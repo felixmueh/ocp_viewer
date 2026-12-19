@@ -1,4 +1,5 @@
-"""Joints and configurations: what `show(joints=, poses=, pose=, pose_dependent=)` sends, and every mistake it refuses.
+"""Joints and configurations: what `show(joints=, poses=, pose=, pose_dependent=, choices=)` sends, and every mistake
+it refuses.
 
 The `mechanism` travels on the root of the shapes tree, next to
 `annotations`, with its globs resolved to leaf paths (mechanism.py). Run
@@ -11,7 +12,7 @@ import math
 import pytest
 
 import ocp_viewer
-from ocp_viewer import Joint, Pose
+from ocp_viewer import Choice, Joint, Pose
 
 build123d = pytest.importorskip("build123d")
 
@@ -38,6 +39,13 @@ def _wrist():
         part(build123d.Box(1, 2, 1), "head"),
         part(build123d.Cylinder(0.2, 3), "cable"),
     ]
+
+
+def _drum(**overrides):
+    """One choice, the drum outside or inside, as `show(choices=)` takes it."""
+    drum = {"name": "drum", "options": ["outside", "inside"], "at": "outside"}
+    drum.update(overrides)
+    return [Choice(**drum)]
 
 
 def _joints(**pitch_overrides):
@@ -117,6 +125,7 @@ def test_the_mechanism_travels_on_the_root_in_the_spec_s_shape():
         ],
         "pose_dependent": ["/Group/cable"],
         "pose": "task",
+        "choices": [],
     }
 
 
@@ -181,7 +190,7 @@ def test_the_next_show_does_not_repeat_it():
 
 def test_show_s_signature_lists_the_keywords():
     params = inspect.signature(ocp_viewer.show).parameters
-    for name in ("joints", "poses", "pose", "pose_dependent"):
+    for name in ("joints", "poses", "pose", "pose_dependent", "choices"):
         assert name in params
 
 
@@ -234,6 +243,9 @@ def test_show_s_signature_lists_the_keywords():
         ({"joints": _joints(), "pose": 3}, "pose= is a pose's name"),
         ({"poses": [Pose("task")]}, "poses= needs joints="),
         ({"pose": "task"}, "pose= needs joints="),
+        ({"pose_dependent": "cable"}, "pose_dependent= needs joints= or choices="),
+        # poses are joint values: choices alone have none
+        ({"choices": _drum(), "pose": "task"}, "pose= needs joints="),
         ({"joints": [*_joints(), Joint("idler", parts="cable", axis=(0, 1, 0), origin=(0, 0, 0), at=0,
                                         limits=(-1, 1), follows=("pitch", 1))],
               "poses": [Pose("p", idler=0)]}, "its value is derived"),
@@ -348,3 +360,73 @@ def test_a_follower_of_a_follower_is_refused():
     ]
     with pytest.raises(ValueError, match="follows another joint itself"):
         _mechanism(joints=joints)
+
+
+# ==============================================================================
+# Choices: options that are not a position
+# ==============================================================================
+
+
+def test_choices_travel_beside_the_joints():
+    choices = [
+        Choice("drum", ["outside", "inside"], at="inside", note="outside the holder, or inside the fork"),
+        Choice("springs", ("reel", "pulleys", "direct"), "reel"),
+    ]
+    mechanism = _mechanism(joints=_joints(), choices=choices)
+    assert mechanism["choices"] == [
+        {"name": "drum", "options": ["outside", "inside"], "at": "inside", "note": "outside the holder, or inside the fork"},
+        {"name": "springs", "options": ["reel", "pulleys", "direct"], "at": "reel", "note": None},
+    ]
+    assert [joint["name"] for joint in mechanism["joints"]] == ["pitch", "yaw"]
+
+
+def test_a_model_may_have_choices_and_no_joints():
+    mechanism = _mechanism(choices=_drum(), pose_dependent="cable")
+    assert mechanism == {
+        "joints": [],
+        "poses": [],
+        # ghosted while a choice waits for its rebuild
+        "pose_dependent": ["/Group/cable"],
+        "pose": None,
+        "choices": [{"name": "drum", "options": ["outside", "inside"], "at": "outside", "note": None}],
+    }
+    # One Choice is taken as a list of one, as one Joint is.
+    assert _mechanism(choices=_drum()[0])["choices"][0]["name"] == "drum"
+
+
+def test_no_choices_is_no_mechanism():
+    assert _mechanism(choices=[]) is None
+    assert _mechanism(joints=_joints(), choices=[])["choices"] == []
+    assert _mechanism(joints=_joints(), choices=None)["choices"] == []
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        # a duplicate name, among the choices or with a joint
+        ({"choices": [*_drum(), *_drum()]}, "two choices are named 'drum'"),
+        ({"joints": _joints(), "choices": _drum(name="pitch")}, "choice 'pitch': a joint is named 'pitch' too"),
+        # fewer than two options, or one twice
+        ({"choices": _drum(options=["outside"])}, "choice 'drum': a choice needs two options or more, not ['outside']"),
+        ({"choices": _drum(options=[], at=None)}, "choice 'drum': a choice needs two options or more"),
+        ({"choices": _drum(options=["outside", "inside", "outside"])}, "the option 'outside' is there twice"),
+        # `at` not among the options
+        ({"choices": _drum(at="insid")}, "choice 'drum': at='insid' is none of its options ['outside', 'inside']"),
+        # and the rest a typo could bring
+        ({"choices": _drum(options="outside")}, "options must be a list of non-empty strings"),
+        ({"choices": _drum(options=[1, 2], at=1)}, "options must be a list of non-empty strings"),
+        ({"choices": _drum(options=["outside", ""])}, "options must be a list of non-empty strings"),
+        ({"choices": _drum(name="")}, "a choice's name must be a non-empty string"),
+        ({"choices": _drum(note=3)}, "choice 'drum': note must be a string or None"),
+        ({"choices": ["drum"]}, "choices= takes Choice(...) entries, not 'drum'"),
+        ({"choices": "drum"}, "choices= takes a list of Choice(...)"),
+        # a glob that matches no part, with choices alone
+        ({"choices": _drum(), "pose_dependent": "cabel"}, "pose_dependent=: no part is named 'cabel'"),
+    ],
+)
+def test_a_mistake_in_a_choice_raises_naming_it(kwargs, message):
+    escaped = message
+    for character in "()[].":
+        escaped = escaped.replace(character, "\\" + character)
+    with pytest.raises(ValueError, match=escaped):
+        _mechanism(**kwargs)

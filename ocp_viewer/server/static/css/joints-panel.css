@@ -91,6 +91,73 @@
     font-style: italic;
 }
 
+/* A choice: its name and its options on one line, above the joints; under
+   it, while another option than the built one is picked, that it waits. */
+.ocp-choice {
+    margin-top: 4px;
+}
+
+.ocp-choice-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+/* Wider than a joint's name: there is no slider to leave room for. */
+.ocp-choice-name {
+    flex: 0 1 auto;
+    max-width: 45%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ocp-choice-options {
+    display: flex;
+    flex: 1 1 auto;
+    justify-content: flex-end;
+    gap: 2px;
+    min-width: 0;
+}
+
+#ocp_joints .ocp-choice-option {
+    min-width: 0;
+    overflow: hidden;
+    border-color: var(--ocp-joints-border);
+    text-overflow: ellipsis;
+}
+
+/* The option the model on screen is built for, while another is picked. */
+#ocp_joints .ocp-choice-waiting .ocp-choice-built {
+    border-style: dashed;
+    border-color: var(--ocp-joints-fg);
+}
+
+.ocp-choice-select {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 1px 3px;
+    border: 1px solid var(--ocp-joints-border);
+    border-radius: 3px;
+    background: var(--ocp-joints-bg);
+    color: inherit;
+    font: inherit;
+}
+
+.ocp-choice-wait {
+    margin-top: 1px;
+    font-size: 10.5px;
+    font-style: italic;
+    text-align: right;
+    color: var(--ocp-joints-accent);
+}
+
+/* The joints under the choices: a line between, as before the configurations. */
+.ocp-choices + .ocp-joints-list {
+    margin-top: 6px;
+    border-top: 1px solid var(--ocp-joints-border);
+}
+
 /* A joint: its name, slider, value and unit on one line, the limits under it. */
 .ocp-joint {
     margin-top: 4px;

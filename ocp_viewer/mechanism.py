@@ -26,12 +26,20 @@ leaves it names:
                  "limit_notes", "parts", "follows", "drag_with", "drag_as", "note"}, ...],
      "poses": [{"name", "values", "note"}, ...],
      "pose_dependent": [path, ...],
-     "pose": name | {joint: value} | null}
+     "pose": name | {joint: value} | null,
+     "choices": [{"name", "options", "at", "note"}, ...]}
 
 `follows` is null, `{"joint", "ratio"}`, or for a follower by a function
 `{"joint": first leader, "ratio": null, "joints": [leaders], "axes": [[lo, hi,
 samples], ...], "values": [...]}`: the function sampled over each leader's
 limits, the first leader the slow index.
+
+A **choice** (`Choice`, `show(choices=)`, added 2026-12-19) is an option that
+is not a position: the drum inside or outside, which side a motor sits on.
+The model is built for its `at`, and unlike a joint the page cannot draw
+another option: it shows the choice, tells the server what Felix picked
+(`ocp_viewer.current_pose`), and the model's own script builds again. A
+model may have choices and no joints; `joints` and `poses` are then empty.
 
 Checked in two steps, so a mistake is found before any tessellating where it
 can be: `check_mechanism` takes what the agent wrote (names, parents, limits,
@@ -67,7 +75,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Any
 
-__all__ = ["Joint", "Pose", "check_mechanism", "resolve_mechanism"]
+__all__ = ["Choice", "Joint", "Pose", "check_mechanism", "resolve_mechanism"]
 
 REVOLUTE = "revolute"
 PRISMATIC = "prismatic"
@@ -152,6 +160,27 @@ class Pose:
         self.name = name
         self.note = note
         self.values = values
+
+
+@dataclass
+class Choice:
+    """An option that is not a position: one of `options`, the model built for `at`.
+
+    `Choice("drum", ["outside", "inside"], at="outside", note="the shoulder
+    drum outside the holder or inside the fork")`. The viewer's Joints panel
+    shows a row to pick an option and changes no geometry: the script that
+    built the model reads what was picked (`ocp_viewer.current_pose`) and
+    builds again, with that option as the next model's `at`.
+
+    - `options`: two or more texts, each once.
+    - `at`: the option the model as shown is built for.
+    - `note`: what the choice is about, shown on hover.
+    """
+
+    name: str
+    options: Any
+    at: str
+    note: str | None = None
 
 
 # ==============================================================================
@@ -271,6 +300,47 @@ def _joint(joint) -> dict:
     }
 
 
+def _choices(choices) -> list[dict]:
+    """The entries of `show(choices=)`, checked; none for None or an empty list."""
+    if isinstance(choices, Choice):
+        choices = [choices]
+    if choices is not None and not isinstance(choices, (list, tuple)):
+        raise ValueError(f"choices= takes a list of Choice(...), not {choices!r}")
+    entries: list[dict] = []
+    for choice in choices or []:
+        if not isinstance(choice, Choice):
+            raise ValueError(f"choices= takes Choice(...) entries, not {choice!r}")  # noqa: TRY004 - as for joints
+        name = choice.name
+        if not isinstance(name, str) or not name:
+            raise ValueError(f"a choice's name must be a non-empty string, not {name!r}")
+        where = f"choice {name!r}"
+        if any(entry["name"] == name for entry in entries):
+            raise ValueError(f"two choices are named {name!r}")
+        options = choice.options
+        # Texts only: an option is what a button says and what a script
+        # compares against, and a number would come back from the page as text.
+        if isinstance(options, (str, bytes)) or not isinstance(options, (list, tuple)) or not all(
+            isinstance(option, str) and option for option in options
+        ):
+            raise ValueError(f"{where}: options must be a list of non-empty strings, not {options!r}")
+        if len(options) < 2:
+            raise ValueError(f"{where}: a choice needs two options or more, not {list(options)!r}")
+        twice = next((option for option in options if options.count(option) > 1), None)
+        if twice is not None:
+            raise ValueError(f"{where}: the option {twice!r} is there twice")
+        if choice.at not in options:
+            raise ValueError(f"{where}: at={choice.at!r} is none of its options {list(options)!r}")
+        entries.append(
+            {
+                "name": name,
+                "options": list(options),
+                "at": choice.at,
+                "note": _optional_text(choice.note, f"{where}: note"),
+            }
+        )
+    return entries
+
+
 def _values(values, joints, where) -> dict[str, float]:
     """A configuration's joint values, checked against the joints: known, with a slider, within limits."""
     if not isinstance(values, dict):
@@ -321,19 +391,33 @@ def _tabulate(entry, joints) -> None:
     follows["values"] = [round(at(*point), 6) for point in itertools.product(*grids)]
 
 
-def check_mechanism(joints, poses=None, pose=None, pose_dependent=None) -> dict | None:
-    """The `mechanism` of `show(joints=, poses=, pose=, pose_dependent=)` with its globs unresolved; None without joints.
+def check_mechanism(joints, poses=None, pose=None, pose_dependent=None, choices=None) -> dict | None:
+    """The `mechanism` of `show(joints=, poses=, pose=, pose_dependent=, choices=)` with its globs unresolved; None
+    without joints and choices.
 
     Raises ValueError for every mistake that does not need the shapes tree.
     A `pose` naming no agent pose is passed on as it is: it may name a
     configuration Felix saved, which only the viewer knows (the caller asks
     it, `show`'s `_check_saved_pose`).
     """
+    choice_entries = _choices(choices)
     if joints is None:
-        for keyword, value in (("poses", poses), ("pose", pose), ("pose_dependent", pose_dependent)):
+        for keyword, value in (("poses", poses), ("pose", pose)):
             if value is not None:
                 raise ValueError(f"{keyword}= needs joints= to go with it")
-        return None
+        if not choice_entries:
+            if pose_dependent is not None:
+                raise ValueError("pose_dependent= needs joints= or choices= to go with it")
+            return None
+        # Choices alone: nothing moves, but the parts that are right only
+        # for the options as built are still ghosted while one waits.
+        return {
+            "joints": [],
+            "poses": [],
+            "pose_dependent": [] if pose_dependent is None else _globs(pose_dependent, "pose_dependent="),
+            "pose": None,
+            "choices": choice_entries,
+        }
     if isinstance(joints, Joint):
         joints = [joints]
     if not isinstance(joints, (list, tuple)) or not joints:
@@ -345,6 +429,11 @@ def check_mechanism(joints, poses=None, pose=None, pose_dependent=None) -> dict 
         if entry["name"] in by_name:
             raise ValueError(f"two joints are named {entry['name']!r}")
         by_name[entry["name"]] = entry
+    # One name, one row in the panel: a script reading the pose back would
+    # otherwise find "drum" both as a number and as an option.
+    for entry in choice_entries:
+        if entry["name"] in by_name:
+            raise ValueError(f"choice {entry['name']!r}: a joint is named {entry['name']!r} too")
 
     # Parents and leaders: known, and no chain that comes back to itself
     for entry in entries:
@@ -436,6 +525,7 @@ def check_mechanism(joints, poses=None, pose=None, pose_dependent=None) -> dict 
         "poses": pose_entries,
         "pose_dependent": [] if pose_dependent is None else _globs(pose_dependent, "pose_dependent="),
         "pose": pose,
+        "choices": choice_entries,
     }
 
 

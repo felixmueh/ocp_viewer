@@ -4,7 +4,8 @@ Unlike test_compare_bar.py, which imports one module, these tests open the
 page a real server (conftest.py) serves, show the demo gimbal into it with a
 real `show()` (examples/joints_demo.py: two joints, a follower, a cable that is
 right only as built), and drive the panel as Felix would: its sliders,
-configurations and buttons. The renderer draws through SwiftShader, so the
+configurations, choices and buttons, and read what the page tells the server
+of it (`ocp_viewer.current_pose`). The renderer draws through SwiftShader, so the
 collision check runs on the real triangles. What the panel holds is read
 through `window.ocpViewerPage` (viewer.html), what the renderer draws through
 `Viewer.getGroupPoses`.
@@ -15,13 +16,16 @@ Skipped where Playwright or a Chromium is missing, as the other page tests.
 import dataclasses
 import importlib.util
 import math
+import os
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 import ocp_viewer
-from ocp_viewer import Joint, Pose
+from ocp_viewer import Choice, Joint, Pose
 from ocp_viewer.mechanism import check_mechanism
 from ocp_viewer.server.tabs import tab_id
 
@@ -940,3 +944,447 @@ def test_a_slide_dragged_with_its_parent_tells_the_renderer(gimbal):
 def test_a_joint_dragged_as_an_ancestor_tells_the_renderer(gimbal):
     _r, page = gimbal
     assert renderer_gizmos(page, _slides(drag_as="height"))["flip"]["dragAs"] == "height"
+
+
+# ==============================================================================
+# The pose the server is told: when Felix lets go, never for a model that arrives
+# ==============================================================================
+
+
+def record_sent(page):
+    """Keep every pose the page sends the server from now on, for `sent(page)`: what did not go is then known at once."""
+    page.evaluate(
+        """() => {
+            window.sentPoses = [];
+            const send = WebSocket.prototype.send;
+            WebSocket.prototype.send = function (data) {
+                if (typeof data === "string" && data.startsWith("U:")) {
+                    const text = JSON.parse(data.slice(2)).text;
+                    if (text?.action === "pose") window.sentPoses.push(text);
+                }
+                return send.call(this, data);
+            };
+        }"""
+    )
+
+
+def sent(page, count=None):
+    """The poses the page sent since `record_sent`, once there are `count` of them."""
+    if count is not None:
+        page.wait_for_function("(count) => window.sentPoses.length >= count", arg=count)
+    return page.evaluate("window.sentPoses")
+
+
+def release(page, joint):
+    """Let go of the slider of `joint`: the `change` a browser fires after the last `input`."""
+    page.evaluate(
+        """(joint) => [...document.querySelectorAll("#ocp_joints .ocp-joint")]
+            .find((row) => row.querySelector(".ocp-joint-name").textContent === joint)
+            .querySelector(".ocp-joint-slider").dispatchEvent(new Event("change"))""",
+        joint,
+    )
+
+
+def current_pose(r, scene="gimbal", after=None):
+    """The tab's pose as a script reads it, once the server has one (a newer one than `after`)."""
+    since = 0.0 if after is None else after["time"]
+    r.wait(lambda viewer: (viewer.tabs.get(tab_id("joints-demo", scene)).current_pose or {"time": 0.0})["time"] > since)
+    return ocp_viewer.current_pose(project="joints-demo", scene=scene, port=r.port)
+
+
+def leaders_of(page):
+    """The values of the joints with a slider, as the page holds them."""
+    values = state(page)["values"]
+    return {name: values[name] for name in ("pitch", "yaw", "shade")}
+
+
+def test_a_drag_released_sends_the_pose_and_current_pose_returns_it(gimbal):
+    r, page = gimbal
+    record_sent(page)
+    assert ocp_viewer.current_pose(project="joints-demo", scene="gimbal", port=r.port) is None
+    unlock(page)
+    select_joint(page, "pitch")
+    drag(page, handles(page)["pitch"]["handle"], [(20, 20), (40, 50)], release=False)
+    assert state(page)["values"]["pitch"] != 0
+    assert sent(page) == [], "not while dragging"
+    page.mouse.up()
+    held = leaders_of(page)
+    assert sent(page, 1) == [{"action": "pose", "id": GIMBAL, "values": held, "choices": {}}]
+    pose = current_pose(r)
+    assert pose["values"] == held, "the joints with a slider, as held: not rounded, the follower left out"
+    assert pose["choices"] == {}
+    # A part dragged, not its handle: sent on release too.
+    drag(page, handles(page)["shade"]["anchor"], [(150, 60), (400, 160)])
+    assert current_pose(r, after=pose)["values"] == leaders_of(page)
+    assert len(sent(page)) == 2
+
+
+def test_a_click_that_moves_nothing_and_a_drag_undone_send_nothing(gimbal):
+    _r, page = gimbal
+    record_sent(page)
+    unlock(page)
+    select_joint(page, "pitch")
+    page.mouse.click(*EMPTY)
+    drag(page, handles(page)["pitch"]["anchor"], [(0, 40), (0, 90)], release=False)
+    assert state(page)["values"]["pitch"] != 0
+    page.keyboard.press("Escape")
+    page.mouse.up()
+    assert state(page)["values"]["pitch"] == 0
+    assert sent(page) == []
+
+
+def test_a_slider_sends_when_let_go_and_a_number_when_committed(gimbal):
+    r, page = gimbal
+    record_sent(page)
+    slide(page, "pitch", 10)
+    slide(page, "pitch", 30)
+    assert sent(page) == [], "not while it is dragged"
+    release(page, "pitch")
+    assert sent(page, 1)[0]["values"] == {"pitch": 30, "yaw": 0, "shade": 0}
+    first = current_pose(r)
+    field = page.locator("#ocp_joints .ocp-joint-value").nth(1)
+    field.fill("-15")
+    field.press("Enter")
+    assert current_pose(r, after=first)["values"] == {"pitch": 30.0, "yaw": -15.0, "shade": 0.0}
+    # Let go again without a change: the server has it already.
+    release(page, "pitch")
+    assert len(sent(page)) == 2
+
+
+def test_a_configuration_sends_when_its_glide_ends_and_play_only_when_stopped(gimbal):
+    r, page = gimbal
+    record_sent(page)
+    click_configuration(page, "reach")
+    assert sent(page) == [], "not on the way"
+    wait_for(page, "state().values.pitch === 35")
+    assert sent(page, 1)[0]["values"] == {"pitch": 35, "yaw": 45, "shade": 0}
+    reach = current_pose(r)
+    click_configuration(page, "as built")
+    assert current_pose(r, after=reach)["values"] == {"pitch": 0.0, "yaw": 0.0, "shade": 0.0}
+    # Play glides through the list without a word; stopping it leaves the pose, which is sent.
+    page.locator("#ocp_joints .ocp-joints-play").click()
+    wait_for(page, 'state().current === "reach"')
+    wait_for(page, 'state().current === "stowed"')
+    assert len(sent(page)) == 2
+    page.locator("#ocp_joints .ocp-joints-play").click()
+    assert sent(page, 3)[2]["values"] == leaders_of(page)
+
+
+def test_a_model_that_arrives_and_a_tab_switch_send_nothing(gimbal):
+    """A script that rebuilds on the pose shows into the tab: that must not look like another change."""
+    r, page = gimbal
+    record_sent(page)
+    slide(page, "pitch", 30)
+    release(page, "pitch")
+    left = current_pose(r)
+    # A rebuild into the tab, one that asks for a pose of its own, another tab, and back.
+    show(r)
+    wait_for(page, "state().arrivals === 2")
+    show(r, pose="reach")
+    wait_for(page, "state().arrivals === 3")
+    show(r, scene="other", pose="stowed")
+    wait_for(page, "state().arrivals === 4")
+    select(page, GIMBAL)
+    wait_for(page, "state().arrivals === 5")
+    assert len(sent(page)) == 1
+    assert ocp_viewer.current_pose(project="joints-demo", scene="gimbal", port=r.port) == left
+    assert ocp_viewer.current_pose(project="joints-demo", scene="other", port=r.port) is None
+    # What Felix changes from the pose that arrived is sent again.
+    assert state(page)["current"] == "reach"
+    click_configuration(page, "as built")
+    assert current_pose(r, after=left)["values"] == {"pitch": 0.0, "yaw": 0.0, "shade": 0.0}
+
+
+def test_a_pose_copied_from_another_tab_is_sent(gimbal):
+    r, page = gimbal
+    slide(page, "pitch", 45)
+    show(r, scene="other")
+    wait_for(page, "state().arrivals === 2")
+    record_sent(page)
+    page.locator("#ocp_tabs .ocp-tab", has_text="gimbal").click(modifiers=["ControlOrMeta"])
+    wait_for(page, "state().values.pitch === 45")
+    assert sent(page, 1) == [
+        {"action": "pose", "id": OTHER, "values": {"pitch": 45, "yaw": 0, "shade": 0}, "choices": {}}
+    ]
+    assert current_pose(r, scene="other")["values"]["pitch"] == 45.0
+
+
+# ==============================================================================
+# Choices: options picked in the panel, which the model's own script rebuilds for
+# ==============================================================================
+
+
+def _choices(head="short", mount="desk"):
+    """Two choices: the head short or long (buttons), and one of four mounts (a select)."""
+    return [
+        Choice("head", ["short", "long"], at=head, note="the lamp's length"),
+        Choice("mount", ["wall", "desk", "clamp", "rail"], at=mount),
+    ]
+
+
+def choice_rows(page):
+    """The panel's choice rows: (name, its buttons or None, its select's options or None, hover text, waiting line)."""
+    return page.evaluate(
+        """() => [...document.querySelectorAll("#ocp_joints .ocp-choice")].map((row) => [
+            row.querySelector(".ocp-choice-name").textContent,
+            row.querySelector(".ocp-choice-options") === null ? null
+                : [...row.querySelectorAll(".ocp-choice-option")].map((option) => option.textContent),
+            row.querySelector("select") === null ? null
+                : [...row.querySelectorAll("option")].map((option) => option.value),
+            row.title,
+            row.querySelector(".ocp-choice-wait")?.textContent ?? null,
+        ])"""
+    )
+
+
+def picked(page):
+    """What each choice's row shows as picked: the filled button, or the select's value."""
+    return page.evaluate(
+        """() => Object.fromEntries([...document.querySelectorAll("#ocp_joints .ocp-choice")].map((row) => [
+            row.querySelector(".ocp-choice-name").textContent,
+            row.querySelector("select")?.value ?? row.querySelector(".ocp-choice-option.ocp-joints-on").textContent,
+        ]))"""
+    )
+
+
+@pytest.fixture
+def with_choices(gimbal):
+    """The gimbal shown again with two choices, the page's sent poses recorded: (running viewer, page)."""
+    r, page = gimbal
+    show(r, choices=_choices())
+    wait_for(page, "state().arrivals === 2")
+    record_sent(page)
+    return r, page
+
+
+def test_the_panel_lists_the_choices_above_the_joints(with_choices):
+    _r, page = with_choices
+    assert choice_rows(page) == [
+        ["head", ["short", "long"], None, "the lamp's length", None],
+        ["mount", None, ["wall", "desk", "clamp", "rail"], "mount", None],
+    ]
+    assert picked(page) == {"head": "short", "mount": "desk"}
+    above = page.evaluate(
+        'document.querySelector("#ocp_joints .ocp-choices").nextElementSibling.classList.contains("ocp-joints-list")'
+    )
+    assert above
+    assert state(page)["choices"] == {"head": "short", "mount": "desk"}
+    assert state(page)["current"] == "as built"
+
+
+def test_picking_an_option_marks_the_row_ghosts_and_tells_the_server(with_choices):
+    r, page = with_choices
+    slide(page, "pitch", 30)
+    release(page, "pitch")
+    moved = current_pose(r)
+    slide(page, "pitch", 0)
+    release(page, "pitch")
+    back = current_pose(r, after=moved)
+    assert state(page)["ghosted"] is False
+
+    page.locator("#ocp_joints .ocp-choice-option", has_text="long").click()
+    assert state(page)["choices"] == {"head": "long", "mount": "desk"}
+    assert state(page)["waiting"] == ["head"]
+    assert picked(page)["head"] == "long"
+    head, mount = choice_rows(page)
+    assert head[4] == 'waiting for a rebuild: the model shows "short"'
+    assert mount[4] is None
+    # No geometry changed: the joints are where they were, the model is as it was built.
+    assert state(page)["values"] == {"pitch": 0, "yaw": 0, "shade": 0, "idler": 0}
+    assert moves(page) == {}
+    # But it is no longer as built: the pose-dependent parts are ghosted, as off the as-built pose.
+    assert state(page)["ghosted"] is True
+    assert state(page)["current"] is None
+    assert page.locator("#ocp_joints .ocp-joints-hint").text_content() == "1 pose-dependent part ghosted"
+    # The pick goes with the pose.
+    pose = current_pose(r, after=back)
+    assert pose["choices"] == {"head": "long", "mount": "desk"}
+    assert pose["values"] == {"pitch": 0.0, "yaw": 0.0, "shade": 0.0}
+
+    # The select, and back to the built option: nothing waits any more.
+    page.locator("#ocp_joints .ocp-choice-select").select_option("rail")
+    assert state(page)["waiting"] == ["head", "mount"]
+    assert current_pose(r, after=pose)["choices"] == {"head": "long", "mount": "rail"}
+    page.locator("#ocp_joints .ocp-choice-option", has_text="short").click()
+    page.locator("#ocp_joints .ocp-choice-select").select_option("desk")
+    assert state(page)["waiting"] == []
+    assert state(page)["ghosted"] is False
+    assert state(page)["current"] == "as built"
+    assert sent(page, 6)[5]["choices"] == {"head": "short", "mount": "desk"}
+    # The option picked already: nothing to send.
+    page.locator("#ocp_joints .ocp-choice-option", has_text="short").click()
+    assert len(sent(page)) == 6
+
+
+def test_a_model_that_arrives_starts_every_choice_at_its_at(with_choices):
+    """A choice defines the model: the tab keeps the joints' values across models, not what was picked."""
+    r, page = with_choices
+    slide(page, "pitch", 30)
+    release(page, "pitch")
+    page.locator("#ocp_joints .ocp-choice-option", has_text="long").click()
+    assert len(sent(page, 2)) == 2
+    # The rebuild the pick asked for: built long, so nothing waits.
+    show(r, choices=_choices(head="long"), head_length=48)
+    wait_for(page, "state().arrivals === 3")
+    assert state(page)["choices"] == {"head": "long", "mount": "desk"}
+    assert state(page)["waiting"] == []
+    assert state(page)["values"]["pitch"] == 30, "the joints stay where they were"
+    # A show built short again: the pick is not held against it.
+    page.locator("#ocp_joints .ocp-choice-select").select_option("rail")
+    show(r, choices=_choices())
+    wait_for(page, "state().arrivals === 4")
+    assert state(page)["choices"] == {"head": "short", "mount": "desk"}
+    assert picked(page) == {"head": "short", "mount": "desk"}
+    assert state(page)["waiting"] == []
+    assert len(sent(page)) == 3, "the picks, and nothing for the two models"
+
+
+def test_a_saved_configuration_holds_the_choices_and_a_click_picks_them(with_choices):
+    r, page = with_choices
+    slide(page, "pitch", 42.5)
+    release(page, "pitch")
+    page.locator("#ocp_joints .ocp-choice-option", has_text="long").click()
+    page.locator("#ocp_joints .ocp-joints-save-button").click()
+    field = page.locator("#ocp_joints .ocp-config-field")
+    field.fill("long reach")
+    field.press("Enter")
+    wait_for(page, 'document.querySelector("#ocp_joints .ocp-config-saved") !== null')
+    saved = ocp_viewer.saved_poses(project="joints-demo", scene="gimbal", port=r.port)
+    assert [(p["name"], p["values"], p["choices"]) for p in saved] == [
+        ("long reach", {"pitch": 42.5, "yaw": 0.0, "shade": 0.0}, {"head": "long", "mount": "desk"})
+    ]
+    assert ["long reach", True, True] in configurations(page)
+
+    # "As built" is the model as modelled: its choices too.
+    before = current_pose(r)
+    click_configuration(page, "as built")
+    wait_for(page, 'state().current === "as built"')
+    assert state(page)["waiting"] == []
+    built = current_pose(r, after=before)
+    assert (built["values"]["pitch"], built["choices"]["head"]) == (0.0, "short")
+    # The saved one picks its choices again, marking the row that differs from the model's.
+    click_configuration(page, "long reach")
+    assert state(page)["waiting"] == ["head"], "picked at the click, before the glide ends"
+    wait_for(page, "state().values.pitch === 42.5")
+    assert state(page)["current"] == "long reach"
+    again = current_pose(r, after=built)
+    assert (again["values"]["pitch"], again["choices"]) == (42.5, {"head": "long", "mount": "desk"})
+    # An agent's pose is joint values only: the pick stays.
+    click_configuration(page, "reach")
+    wait_for(page, 'state().current === "reach"')
+    assert state(page)["choices"]["head"] == "long"
+
+
+def test_a_saved_configuration_picks_only_what_the_model_still_offers(with_choices):
+    _r, page = with_choices
+    page.evaluate(
+        """(id) => window.ocpViewerPage.send({command: "tab", text: {action: "save_pose", id, name: "older",
+            values: {pitch: 20}, choices: {head: "medium", mount: "clamp", gone: "x"}, note: null}})""",
+        GIMBAL,
+    )
+    wait_for(page, 'document.querySelector("#ocp_joints .ocp-config-saved") !== null')
+    click_configuration(page, "older")
+    wait_for(page, "state().values.pitch === 20")
+    assert state(page)["choices"] == {"head": "short", "mount": "clamp"}
+    assert state(page)["current"] == "older"
+
+
+def test_copy_for_agent_gains_the_choices_when_one_waits(with_choices):
+    _r, page = with_choices
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+
+    def copied():
+        page.evaluate("window.ocpViewerPage.viewer()._copyForAgent(null)")
+        return page.evaluate("navigator.clipboard.readText()")
+
+    assert " | choices" not in copied()
+    page.locator("#ocp_joints .ocp-choice-option", has_text="long").click()
+    assert copied().endswith(" | choices: head=long mount=desk")
+    assert " | pose" not in copied()
+    slide(page, "pitch", 12.5)
+    assert copied().endswith(" | pose: pitch=12.5 yaw=0 shade=0 | choices: head=long mount=desk")
+    # Every option as built: the pose alone, as before.
+    page.locator("#ocp_joints .ocp-choice-option", has_text="short").click()
+    assert copied().endswith(" | pose: pitch=12.5 yaw=0 shade=0")
+
+
+def test_a_model_with_choices_and_no_joints_has_a_panel_of_choices_only(gimbal):
+    r, page = gimbal
+    show(r, joints=None, poses=None, choices=_choices())
+    wait_for(page, "state().arrivals === 2")
+    record_sent(page)
+    assert page.locator("#ocp_joints .ocp-joints-title").text_content().endswith("Choices")
+    assert [row[0] for row in choice_rows(page)] == ["head", "mount"]
+    for joints_only in (".ocp-joint", ".ocp-joints-lock", ".ocp-config", ".ocp-joints-play", ".ocp-joints-toggle"):
+        assert page.locator(f"#ocp_joints {joints_only}").count() == 0, joints_only
+    # J unlocks dragging joints: there are none.
+    page.keyboard.press("j")
+    assert state(page)["unlocked"] is False
+    page.locator("#ocp_joints .ocp-choice-option", has_text="long").click()
+    assert state(page)["waiting"] == ["head"]
+    assert state(page)["ghosted"] is True, "the cable, right only as built"
+    assert sent(page, 1) == [
+        {"action": "pose", "id": GIMBAL, "values": {}, "choices": {"head": "long", "mount": "desk"}}
+    ]
+    assert current_pose(r) == {**current_pose(r), "values": {}, "choices": {"head": "long", "mount": "desk"}}
+    # A model without either closes the panel.
+    parts = demo.gimbal()
+    ocp_viewer.show(*parts, names=[part.label for part in parts], project="joints-demo", scene="gimbal", port=r.port)
+    wait_for(page, "state().arrivals === 3")
+    assert page.locator("#ocp_joints").inner_html() == ""
+
+
+def test_the_demo_declares_its_head_as_a_choice():
+    mechanism = check_mechanism(demo.JOINTS, demo.POSES, choices=demo.choices("long"))
+    assert mechanism["choices"] == [
+        {"name": "head", "options": ["short", "long"], "at": "long", "note": "the lamp's length; --watch rebuilds for it"}
+    ]
+
+
+def test_the_demo_s_watch_rebuilds_for_the_head_picked(standalone, browser):
+    """The loop the pose is sent for, end to end: a script of its own polls `current_pose` and shows the tab again.
+
+    `examples/joints_demo.py --watch` as a process, against a real page. Its
+    own show arrives as a model, for which the page sends nothing: the pose
+    the server holds, and its time, stay those of the pick.
+    """
+    r = standalone()
+    root = Path(__file__).parent.parent
+    watcher = subprocess.Popen(
+        [sys.executable, str(root / "examples" / "joints_demo.py"), "--port", str(r.port), "--watch"],
+        env={**os.environ, "PYTHONPATH": str(root)},  # this checkout's ocp_viewer, not an installed one
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    context = browser.new_context(viewport={"width": 1300, "height": 800})
+    try:
+        # Its first show is in, and it has read the time to count picks from.
+        output = ""
+        while "watching the tab" not in output:
+            line = watcher.stdout.readline()
+            assert line, f"the demo ended early:\n{output}"
+            output += line
+        page = context.new_page()
+        page.goto(r.http + "/viewer")
+        wait_for(page, "state().tab !== null")
+        assert state(page)["choices"] == {"head": "short"}
+        # The lamp's end is the model's: the bounding box's far side in x.
+        lamp_end = lambda: page.evaluate("window.ocpViewerPage.viewer().shapes.bb.xmax")  # noqa: E731
+        short = lamp_end()
+
+        page.locator("#ocp_joints .ocp-choice-option", has_text="long").click()
+        assert state(page)["waiting"] == ["head"]
+        picked_at = current_pose(r)
+        wait_for(page, "state().arrivals === 2", timeout=60000)
+        assert state(page)["choices"] == {"head": "long"}
+        assert state(page)["waiting"] == [], "built for what was picked"
+        assert lamp_end() == pytest.approx(short + 8), "the head is the long one"
+        # The rebuild was not a change of Felix's: nothing newer reached the server.
+        page.wait_for_timeout(1500)
+        assert state(page)["arrivals"] == 2
+        assert ocp_viewer.current_pose(project="joints-demo", scene="gimbal", port=r.port) == picked_at
+    finally:
+        watcher.kill()
+        watcher.wait()
+        context.close()

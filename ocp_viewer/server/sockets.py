@@ -40,7 +40,7 @@ from .compare import MODES
 from .scene import CAMERA_KEYS, KEEP, ascii_json, keyed, model_by_key
 from .screenshot import save_png_data_url
 from .tab_store import CLOSED_KEPT_DAYS
-from .tabs import BY_PAGE, DEFAULT, project_name, scene_name, tab_id
+from .tabs import BY_PAGE, DEFAULT, copy_of_saved_pose, project_name, scene_name, tab_id
 
 # The first byte of every message. `MessageType` is the shared vocabulary; this
 # is how it is spelled on this wire.
@@ -323,11 +323,13 @@ def _command(viewer, ws, payload):
 
 
 def _poses(viewer, project, scene):
-    """The answer to an agent asking for a tab's saved configurations (`ocp_viewer.saved_poses`).
+    """The answer to an agent asking for a tab's saved configurations (`ocp_viewer.saved_poses`) and for the pose
+    Felix left it in (`ocp_viewer.current_pose`, as `current`: null until the page has sent one).
 
     The tab is `scene` in `project`; with neither, the tab on screen; with a
     project alone, the tab it last had on screen (`Tabs.project_tab`). A
-    closed tab still kept answers from its record, marked `closed`.
+    closed tab still kept answers from its record, marked `closed`; its
+    current pose went with it.
     """
     with viewer.scene_lock:
         tabs = viewer.tabs
@@ -356,6 +358,7 @@ def _poses(viewer, project, scene):
             "scene": tab.shown_as if tab is not None else scene,
             "closed": closed,
             "poses": poses,
+            "current": tab.current_pose if tab is not None else None,
         }
 
 
@@ -419,7 +422,7 @@ def _model(viewer, ws, payload):
         if carried:
             fresh = viewer.tabs.get(target)
             if fresh is not None and not fresh.saved_poses:
-                fresh.saved_poses = [dict(pose, values=dict(pose["values"])) for pose in carried]
+                fresh.saved_poses = [copy_of_saved_pose(pose) for pose in carried]
                 changed = True
         tab = viewer.tabs.active_tab()
         if not comparing and tab is not None and tab.backend is not None and tab.backend is not measured:
@@ -527,9 +530,12 @@ def _tab(viewer, request):
     or `{"action": "animate", "on": bool}`, the diff's moves animated on every page, or not,
     or `{"action": "reopen", "id": name}`, a closed tab brought back, the most recently closed without an id,
     or a saved configuration of the tab `id` changed from the Joints panel (`_saved_pose`):
-    `{"action": "save_pose", "id": name, "name": pose, "values": {joint: number}, "note": text | null}`,
+    `{"action": "save_pose", "id": name, "name": pose, "values": {joint: number}, "choices": {choice: option},
+    "note": text | null}`,
     `{"action": "rename_pose", "id": name, "name": pose, "new_name": pose}`,
-    `{"action": "delete_pose", "id": name, "name": pose}`.
+    `{"action": "delete_pose", "id": name, "name": pose}`,
+    or the pose Felix left the tab `id` in, a moment after he let go (`_current_pose`):
+    `{"action": "pose", "id": name, "values": {joint: number}, "choices": {choice: option}}`.
 
     A project in the strip's top row is selected by its tab: the strip sends
     the id the `tabs` message gave the project.
@@ -540,6 +546,9 @@ def _tab(viewer, request):
         return
     if action in ("save_pose", "rename_pose", "delete_pose"):
         _saved_pose(viewer, action, request)
+        return
+    if action == "pose":
+        _current_pose(viewer, request)
         return
     if action == "reopen":
         # The menu names the tab; the `u` key leaves it to the server.
@@ -619,6 +628,48 @@ def _tab(viewer, request):
         viewer.store.save()
 
 
+def _joint_values(values):
+    """`values` as joint values by name, every one a float; None when it is anything else."""
+    if not isinstance(values, dict) or not all(
+        isinstance(joint, str) and isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+        for joint, value in values.items()
+    ):
+        return None
+    return {joint: float(value) for joint, value in values.items()}
+
+
+def _choice_options(choices):
+    """`choices` as options by choice name, none for a message without; None when it is anything else."""
+    if choices is None:
+        return {}
+    if not isinstance(choices, dict) or not all(
+        isinstance(name, str) and isinstance(option, str) for name, option in choices.items()
+    ):
+        return None
+    return dict(choices)
+
+
+def _current_pose(viewer, request):
+    """Keep the pose Felix left the tab `request["id"]` in, for `ocp_viewer.current_pose` to read.
+
+    The page sends it when he lets go, not while he drags, and never for a
+    model that arrives. Neither checked against the model's joints and
+    choices (the server does not read the mechanism) nor sent on to the
+    pages: only a script asks for it. The tab is named, as for a saved
+    configuration, so a switch that crosses the message keeps it apart.
+    """
+    values, choices = _joint_values(request.get("values")), _choice_options(request.get("choices"))
+    if values is None or choices is None:
+        print(f"Warning: a tab's pose needs joint values and choices by name, not {request!r}")
+        return
+    with viewer.scene_lock:
+        tab = viewer.tabs.get(request.get("id"))
+        if tab is None:
+            print(f"Warning: the pose names no open tab: {request.get('id')!r}")
+            return
+        tab.keep_current_pose(values, choices, time.time())
+
+
 def _saved_pose(viewer, action, request):
     """Save, rename or delete a configuration of the tab `request["id"]`, and send every page the strip.
 
@@ -633,15 +684,13 @@ def _saved_pose(viewer, action, request):
         print(f"Warning: {action} needs the configuration's name, not {name!r}")
         return
     if action == "save_pose":
-        values = request.get("values")
-        if not isinstance(values, dict) or not all(
-            isinstance(joint, str)
-            and isinstance(value, (int, float))
-            and not isinstance(value, bool)
-            and math.isfinite(value)
-            for joint, value in values.items()
-        ):
-            print(f"Warning: save_pose needs joint values by name, not {values!r}")
+        values = _joint_values(request.get("values"))
+        if values is None:
+            print(f"Warning: save_pose needs joint values by name, not {request.get('values')!r}")
+            return
+        choices = _choice_options(request.get("choices"))
+        if choices is None:
+            print(f"Warning: save_pose needs the choices' options by name, not {request.get('choices')!r}")
             return
         note = request.get("note")
         if note is not None and not isinstance(note, str):
@@ -658,7 +707,7 @@ def _saved_pose(viewer, action, request):
             print(f"Warning: {action} names no open tab: {request.get('id')!r}")
             return
         if action == "save_pose":
-            why_not = tab.save_pose(name, {joint: float(v) for joint, v in values.items()}, note, time.time())
+            why_not = tab.save_pose(name, values, note, time.time(), choices)
         elif action == "rename_pose":
             why_not = tab.rename_pose(name, new_name)
         else:

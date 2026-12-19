@@ -1,6 +1,6 @@
 """A small gimbal with joints, for the viewer's Joints panel.
 
-    python examples/joints_demo.py [--port 3939] [--version NAME] [--pose NAME]
+    python examples/joints_demo.py [--port 3939] [--version NAME] [--pose NAME] [--head short|long] [--watch]
 
 A fixed base with a pillar; a pitch arm on the pillar (`pitch`), a lamp head
 under the arm's tip that turns on it (`yaw`, a child of `pitch`), an idler
@@ -13,13 +13,24 @@ collisions toggle shows and lists.
 
 `--version NAME` keeps the show as a new version of the tab, with the head a
 little longer, to try a version step with a pose on.
+
+The head's length is a choice (`head`, short or long): an option that is not
+a position. The panel shows it above the joints; picking the other one moves
+nothing, since the page cannot build a longer lamp. `--watch` keeps running
+and builds it: it reads the pose the tab was left in (`current_pose`, which
+the page sends when a joint is let go or a choice picked) and shows the
+gimbal again with the head that was picked.
 """
 
 import argparse
+import time
 
 from build123d import Box, Compound, Cylinder, Pos, Rot
 
-from ocp_viewer import Joint, Pose, show
+from ocp_viewer import Choice, Joint, Pose, current_pose, show
+
+PROJECT, SCENE = "joints-demo", "gimbal"
+HEAD_LENGTHS = {"short": 40, "long": 48}
 
 
 def named(shape, label, color=None):
@@ -107,25 +118,68 @@ POSES = [
 ]
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--port", type=int, default=None)
-    parser.add_argument("--version", default=None, help="keep this show as a new version of the tab")
-    parser.add_argument("--pose", default=None, help="a configuration to show the model at")
-    options = parser.parse_args()
-    parts = gimbal(head_length=48 if options.version else 40)
+
+def choices(head="short"):
+    """The gimbal's choices, for one built with the `head` given."""
+    return [Choice("head", list(HEAD_LENGTHS), at=head, note="the lamp's length; --watch rebuilds for it")]
+
+
+def show_gimbal(head, port, pose=None, version=None):
+    parts = gimbal(head_length=HEAD_LENGTHS[head])
     show(
         *parts,
         names=[part.label for part in parts],
         joints=JOINTS,
         poses=POSES,
-        pose=options.pose,
+        pose=pose,
         pose_dependent=["cable"],
-        project="joints-demo",
-        scene="gimbal",
-        new_version=options.version or False,
-        port=options.port,
+        choices=choices(head),
+        project=PROJECT,
+        scene=SCENE,
+        new_version=version or False,
+        port=port,
     )
+
+
+def watch(head, port):
+    """Show the gimbal again whenever another head is picked in its tab, until interrupted.
+
+    The page sends the tab's pose only for what the user does, never for a
+    model that arrives, so the show here does not come back as a change.
+    Only the choice needs a rebuild in this demo: the joints the page moves
+    itself. A model whose parts follow from the positions (a belt between
+    two motors) would build them from `pose["values"]` here too.
+    """
+    seen = (current_pose(project=PROJECT, scene=SCENE, port=port) or {"time": 0.0})["time"]
+    print("watching the tab: pick the other head in the Joints panel (Ctrl+C ends)", flush=True)
+    while True:
+        time.sleep(0.5)
+        pose = current_pose(project=PROJECT, scene=SCENE, port=port)
+        if pose is None or pose["time"] <= seen:
+            continue
+        seen = pose["time"]
+        picked = pose["choices"].get("head", head)
+        if picked != head:
+            head = picked
+            show_gimbal(head, port)
+            print(f"rebuilt with the {head} head", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--port", type=int, default=None)
+    parser.add_argument("--version", default=None, help="keep this show as a new version of the tab")
+    parser.add_argument("--pose", default=None, help="a configuration to show the model at")
+    parser.add_argument("--head", choices=list(HEAD_LENGTHS), default=None, help="the lamp's length (default: short)")
+    parser.add_argument("--watch", action="store_true", help="keep running, and rebuild for the head picked in the tab")
+    options = parser.parse_args()
+    head = options.head or ("long" if options.version else "short")
+    show_gimbal(head, options.port, pose=options.pose, version=options.version)
+    if options.watch:
+        try:
+            watch(head, options.port)
+        except KeyboardInterrupt:
+            pass
 
 
 if __name__ == "__main__":

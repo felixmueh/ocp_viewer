@@ -62,7 +62,7 @@ from pathlib import Path
 import orjson
 
 from .scene import IDLE_S, OnDisk, Scene
-from .tabs import FILE, OTHER, FileSignature, Tab, Version
+from .tabs import FILE, OTHER, FileSignature, Tab, Version, copy_of_saved_pose
 
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "ocp_viewer"
 
@@ -554,8 +554,10 @@ def _entry(tab, signature):
         # which tells whether it changed while the viewer was not running.
         "file": None if signature is None else list(signature),
         # The configurations Felix saved (`Tab.saved_poses`), copied: the
-        # writer encodes them outside the scene lock.
-        "saved_poses": [dict(pose, values=dict(pose["values"])) for pose in tab.saved_poses],
+        # writer encodes them outside the scene lock. The pose he left the
+        # tab in (`Tab.current_pose`) is not kept: it is for a script that
+        # follows him now.
+        "saved_poses": [copy_of_saved_pose(pose) for pose in tab.saved_poses],
     }
 
 
@@ -573,8 +575,9 @@ def _tab_named_by(entry, **contents):
         project=entry["project"],
         shown_as=entry["shown_as"],
         # Kept also on a closed tab's light record: a show into its name
-        # takes them over (sockets.py, `_model`).
-        saved_poses=entry.get("saved_poses", []),
+        # takes them over (sockets.py, `_model`). Copied for the `choices`
+        # that one written before there were choices lacks.
+        saved_poses=[copy_of_saved_pose(pose) for pose in entry.get("saved_poses", [])],
         **contents,
     )
 

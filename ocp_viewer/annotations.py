@@ -408,6 +408,10 @@ Joints (ocp_viewer), which the viewer's Joints panel moves:
                 keeps its current pose, joint by joint.
     pose_dependent: Globs of parts correct only as built (cables, springs): ghosted at
                 other poses and left out of the collision check.
+    choices:    [Choice(name, options, at, note=)]: options that are not a position, picked
+                in the Joints panel. The model is built for each one's `at`; the viewer
+                changes no geometry for another option, the script that shows the model
+                reads it (ocp_viewer.current_pose) and builds again. Needs no joints.
 """
 
 
@@ -428,7 +432,7 @@ class AnnotatingViewer(Viewer):
     _new_version: bool | str | None = None
     # The globs of `show(see_through=)`, or None: their leaves get `see_through`.
     _see_through: list[str] | None = None
-    # `show(joints=, ...)` checked, its globs not yet resolved (mechanism.py), or None.
+    # `show(joints=, choices=, ...)` checked, its globs not yet resolved (mechanism.py), or None.
     _mechanism: dict | None = None
 
     def _tessellate(self, *cad_objs, **kwargs):
@@ -483,7 +487,7 @@ def mark_see_through(shapes: dict, patterns: list[str]) -> None:
         warnings.warn(f"see_through: no part is named {', '.join(map(repr, unused))}")
 
 
-MECHANISM_KEYWORDS = ("joints", "poses", "pose", "pose_dependent")
+MECHANISM_KEYWORDS = ("joints", "poses", "pose", "pose_dependent", "choices")
 
 
 def _check_saved_pose(mechanism, project, scene, port):
@@ -540,6 +544,7 @@ def with_annotations(viewer):
         poses=None,
         pose=None,
         pose_dependent=None,
+        choices=None,
         **kwargs,
     ):
         if scene is not None and not (isinstance(scene, str) and scene != ""):
@@ -554,7 +559,7 @@ def with_annotations(viewer):
             isinstance(see_through, (list, tuple)) and all(isinstance(p, str) and p for p in see_through)
         ):
             raise ValueError(f"see_through= names parts: a name or glob, or a list of them, not {see_through!r}")
-        mechanism = check_mechanism(joints, poses, pose, pose_dependent)
+        mechanism = check_mechanism(joints, poses, pose, pose_dependent, choices)
         if mechanism is not None and isinstance(pose, str):
             _check_saved_pose(mechanism, project, scene, kwargs.get("port"))
         viewer._annotations = encode_annotations(

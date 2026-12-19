@@ -11,6 +11,16 @@
  * except the saved configurations, which belong to the tab and come back
  * with every `tabs` message (`saved_poses`).
  *
+ * **Choices.** `mechanism.choices` are options that are not a position (a
+ * drum inside or outside, a motor's side): a row each above the joints. The
+ * model on screen is built for each one's `at`, and the page cannot draw
+ * another option: picking one marks the row as waiting for a rebuild, ghosts
+ * the pose-dependent parts as a pose off as built does, and tells the server
+ * (below), where the script that built the model reads it and builds again.
+ * A model that arrives starts every choice at its `at`; a pick is not kept
+ * per tab as joint values are, since a choice defines the model. A model may
+ * have choices and no joints: the panel is then only these rows.
+ *
  * **The pose the page holds: one per tab.** Values by joint name, kept for
  * each tab (by its id) across the models it shows: a version step or a new
  * show into the tab takes the tab's values for joints of the same name,
@@ -23,9 +33,18 @@
  *
  * The poses live in this page, and in the browser tab's sessionStorage when
  * the page goes (`pagehide`), so a reload keeps them; a fresh page (a new
- * browser tab, a page opened only for a screenshot) starts without. Not kept
- * by the server: nothing but this page reads them, and a pose changes on
- * every frame of a slider drag.
+ * browser tab, a page opened only for a screenshot) starts without. The
+ * server does not keep them for the page, which never asks for them back.
+ *
+ * **The pose the server is told** (`report`). Whenever Felix changes the
+ * tab's pose and lets go (a slider, handle or part released, a number
+ * committed, a configuration's glide finished, a choice picked), the page
+ * sends the leaders' values and the choices' options, and the server keeps
+ * the latest per tab for a script to read (`ocp_viewer.current_pose`): a
+ * belt between two motors is built in Python, so it follows only when the
+ * script hears where Felix left them. Not on every frame of a drag, not on
+ * Play's loop, and never for a model that arrives or a tab switched to: the
+ * script's own rebuild arrives as a model, and must not set it off again.
  *
  * **When the show's `pose=` wins.** For a model that arrives as a new show,
  * and for the first model of a tab this page draws (a fresh page, a page
@@ -259,6 +278,14 @@ const PENDING_MS = 3000;
 const LOCK_KEY = "j";
 // The sessionStorage key the tabs' poses are kept under across a reload.
 const STORED_POSES = "ocp-viewer-joint-poses";
+// A choice of up to this many options is drawn as buttons side by side, all
+// options in view; one with more as a select, which the panel's width takes.
+const BUTTONS_UP_TO = 3;
+
+/** A choice's name or option in Copy for agent's line: quoted when it has a space or an equals sign. */
+function word(text) {
+    return /[\s="]/.test(text) ? JSON.stringify(text) : text;
+}
 
 /** The tabs' poses a reload kept (`pagehide` below), as a Map of tab id -> values; empty when none or unreadable. */
 function storedPoses() {
@@ -295,6 +322,13 @@ export function createJointsPanel({ element, send, getViewer }) {
             // do not outlive the page.
         }
     });
+    // The option picked for each choice of the model on screen, by the
+    // choice's name; every one at its `at` when the model arrives.
+    let chosen = {};
+    // The pose the server was last sent for the tab on screen, or the one its
+    // model arrived with (`poseNow()` as JSON): only a pose Felix changed
+    // from it is sent. Null without a mechanism.
+    let reported = null;
     // Saved configurations by tab id, from the last `tabs` message.
     let savedByTab = new Map();
     // A saved name the show asked for that the page does not know yet, and the
@@ -347,6 +381,36 @@ export function createJointsPanel({ element, send, getViewer }) {
         return mechanism.poses ?? [];
     }
 
+    /** The model's choices; none for a model from before there were choices. */
+    function choices() {
+        return mechanism.choices ?? [];
+    }
+
+    /** The choices whose picked option is not the one the model is built for. */
+    function waitingChoices() {
+        return choices().filter((choice) => chosen[choice.name] !== choice.at);
+    }
+
+    /** Whether the model is drawn as built: every joint at its `at`, every choice too. */
+    function asBuilt() {
+        return isAsBuilt(mechanism, values) && waitingChoices().length === 0;
+    }
+
+    /**
+     * The options a configuration picks, of those `given` by choice name:
+     * only for choices this model has and options they still offer (the
+     * server does not check saved ones). A choice it does not name stays as
+     * it is: unlike a joint, it has no value that means "not moved".
+     */
+    function knownChoices(given) {
+        const result = {};
+        for (const choice of choices()) {
+            const option = given?.[choice.name];
+            if (choice.options.includes(option)) result[choice.name] = option;
+        }
+        return result;
+    }
+
     function savedPoses() {
         return savedByTab.get(tabId) ?? [];
     }
@@ -368,10 +432,18 @@ export function createJointsPanel({ element, send, getViewer }) {
     /** The list Play steps through: as built, the agent's poses, then Felix's saved ones. */
     function configurations() {
         const atValues = Object.fromEntries(leaders().map((joint) => [joint.name, joint.at]));
+        const atChoices = Object.fromEntries(choices().map((choice) => [choice.name, choice.at]));
         return [
-            { kind: "built", name: AS_BUILT, values: atValues, note: "every joint at its value as modelled" },
-            ...agentPoses().map((pose) => ({ kind: "agent", name: pose.name, values: poseValues(pose.values), note: pose.note })),
-            ...savedPoses().map((pose) => ({ kind: "saved", name: pose.name, values: poseValues(pose.values), note: pose.note }))
+            { kind: "built", name: AS_BUILT, values: atValues, choices: atChoices, note: "every joint at its value as modelled" },
+            // The agent's poses are joint values only: they pick no option.
+            ...agentPoses().map((pose) => ({ kind: "agent", name: pose.name, values: poseValues(pose.values), choices: {}, note: pose.note })),
+            ...savedPoses().map((pose) => ({
+                kind: "saved",
+                name: pose.name,
+                values: poseValues(pose.values),
+                choices: knownChoices(pose.choices),
+                note: pose.note
+            }))
         ];
     }
 
@@ -387,7 +459,8 @@ export function createJointsPanel({ element, send, getViewer }) {
         if (mechanism === null) return null;
         for (const entry of configurations()) {
             const target = jointValues(mechanism, entry.values);
-            if (leaders().every((joint) => Math.abs(target[joint.name] - values[joint.name]) < MATCH)) return entry.name;
+            const picked = Object.entries(entry.choices).every(([name, option]) => chosen[name] === option);
+            if (picked && leaders().every((joint) => Math.abs(target[joint.name] - values[joint.name]) < MATCH)) return entry.name;
         }
         return null;
     }
@@ -407,9 +480,61 @@ export function createJointsPanel({ element, send, getViewer }) {
         const viewer = getViewer();
         if (typeof viewer?.setGroupPoses === "function") viewer.setGroupPoses(placementOf(mechanism, values));
         showGizmos();
-        ghost(!isAsBuilt(mechanism, values));
+        ghost(!asBuilt());
         scheduleCheck();
         update();
+    }
+
+    // --------------------------------------------------------------------------
+    // Choices, and the pose the server is told
+    // --------------------------------------------------------------------------
+
+    /** The pose as the server is sent it: the leaders' values as held (not rounded), and every choice's option. */
+    function poseNow() {
+        return {
+            values: Object.fromEntries(leaders().map((joint) => [joint.name, values[joint.name]])),
+            choices: Object.fromEntries(choices().map((choice) => [choice.name, chosen[choice.name]]))
+        };
+    }
+
+    /** The pose now is the one the model arrived with: nothing of Felix's to send. */
+    function markReported() {
+        reported = mechanism === null ? null : JSON.stringify(poseNow());
+    }
+
+    /**
+     * Felix changed the pose and let go: send it to the server, for the
+     * script that follows the tab (`ocp_viewer.current_pose`). Called where
+     * a change of his ends, never from `pose()`, which also runs on every
+     * frame of a drag or glide and when a model arrives. A glide under way
+     * sends at its end. Nothing is sent for a pose the server has already
+     * (a click on a part that did not move it, "as built" while as built):
+     * a script that rebuilds for every pose it is sent would rebuild for
+     * nothing.
+     */
+    function report() {
+        if (mechanism === null || glide !== null) return;
+        const now = poseNow();
+        const text = JSON.stringify(now);
+        if (text === reported) return;
+        reported = text;
+        send({ command: "tab", text: { action: "pose", id: tabId, ...now } });
+    }
+
+    /** Set the options `picked` (by choice name), and what follows on screen: the rows, the ghosting. */
+    function pick(picked) {
+        chosen = { ...chosen, ...picked };
+        ghost(!asBuilt());
+        render();
+    }
+
+    /** Felix picked `option` for `choice`: marked as waiting unless it is the built one, and sent. */
+    function choose(choice, option) {
+        if (chosen[choice.name] === option) return;
+        // Play would glide on under the pose sent; a choice is a reason to stop and look.
+        if (playing) stopPlay();
+        pick({ [choice.name]: option });
+        report();
     }
 
     /**
@@ -519,6 +644,9 @@ export function createJointsPanel({ element, send, getViewer }) {
             // pose before the drag is put back as a whole.
             if (cancelled && dragStart !== null && mechanism !== null) pose(dragStart);
             dragStart = null;
+            // Let go: the server hears where the joint was left (nothing
+            // after Escape, which put the pose back).
+            report();
         },
         onSelect(name) {
             selectedJoint = name;
@@ -566,7 +694,7 @@ export function createJointsPanel({ element, send, getViewer }) {
             (target.isContentEditable ||
                 target instanceof HTMLTextAreaElement ||
                 (target instanceof HTMLInputElement && !["button", "checkbox", "range", "radio"].includes(target.type)));
-        if (typing || mechanism === null) return;
+        if (typing || target instanceof HTMLSelectElement || mechanism === null || mechanism.joints.length === 0) return;
         event.preventDefault();
         setUnlocked(!unlocked);
     });
@@ -651,7 +779,7 @@ export function createJointsPanel({ element, send, getViewer }) {
         // Rounded as the panel shows them, so what is saved is what Felix read.
         const saved = {};
         for (const joint of leaders()) saved[joint.name] = Number(values[joint.name].toFixed(2));
-        send({ command: "tab", text: { action: "save_pose", id: tabId, name, values: saved, note: null } });
+        send({ command: "tab", text: { action: "save_pose", id: tabId, name, values: saved, choices: { ...chosen }, note: null } });
         editing = null;
         say(null);
     }
@@ -753,6 +881,8 @@ export function createJointsPanel({ element, send, getViewer }) {
         slider.step = joint.kind === "prismatic" ? "0.1" : "0.5";
         slider.disabled = pausedBy !== null;
         slider.addEventListener("input", () => userSets(joint, Number(slider.value)));
+        // `change` comes once, when the slider is let go (or after a key press).
+        slider.addEventListener("change", () => report());
         const field = make("input", "ocp-joint-value");
         field.type = "number";
         field.min = String(lo);
@@ -760,7 +890,10 @@ export function createJointsPanel({ element, send, getViewer }) {
         field.step = slider.step;
         field.disabled = pausedBy !== null;
         // On change, not on input: half-typed numbers ("-", "1") would jump the part.
-        field.addEventListener("change", () => userSets(joint, Number(field.value)));
+        field.addEventListener("change", () => {
+            userSets(joint, Number(field.value));
+            report();
+        });
         line.append(slider, field, make("span", "ocp-joint-unit", unit(joint)));
         row.append(line);
         const [whyLo, whyHi] = joint.limit_notes ?? [null, null];
@@ -774,6 +907,47 @@ export function createJointsPanel({ element, send, getViewer }) {
         return row;
     }
 
+    /**
+     * A choice's row: its name and its options, as buttons side by side
+     * (the picked one filled, the one the model is built for outlined) or
+     * as a select; and, while the picked option is not the built one, a
+     * line saying that the model on screen is still the other.
+     */
+    function choiceRow(choice) {
+        const picked = chosen[choice.name];
+        const row = make("div", "ocp-choice");
+        const hint = choice.note ?? choice.name;
+        row.title = hint;
+        const line = make("div", "ocp-choice-line");
+        line.append(make("span", "ocp-choice-name", choice.name));
+        if (choice.options.length <= BUTTONS_UP_TO) {
+            const options = make("span", "ocp-choice-options");
+            for (const option of choice.options) {
+                const node = button("ocp-choice-option", option, hint, () => choose(choice, option));
+                node.classList.toggle("ocp-joints-on", option === picked);
+                node.classList.toggle("ocp-choice-built", option === choice.at);
+                options.append(node);
+            }
+            line.append(options);
+        } else {
+            const select = make("select", "ocp-choice-select");
+            for (const option of choice.options) {
+                const node = make("option", "", option);
+                node.value = option;
+                select.append(node);
+            }
+            select.value = picked;
+            select.addEventListener("change", () => choose(choice, select.value));
+            line.append(select);
+        }
+        row.append(line);
+        if (picked !== choice.at) {
+            row.classList.add("ocp-choice-waiting");
+            row.append(make("div", "ocp-choice-wait", `waiting for a rebuild: the model shows "${choice.at}"`));
+        }
+        return row;
+    }
+
     function configurationItem(entry, current) {
         const item = make("li", `ocp-config ocp-config-${entry.kind}`);
         item.classList.toggle("ocp-config-current", entry.name === current);
@@ -783,8 +957,9 @@ export function createJointsPanel({ element, send, getViewer }) {
         }
         const label = button("ocp-config-name", entry.name, entry.note ?? `Go to "${entry.name}"`, () => {
             stopPlay();
-            say(null);
-            glideTo(entry.values);
+            notice = null;
+            pick(entry.choices);
+            glideTo(entry.values, report);
         });
         item.append(label);
         if (entry.kind === "saved") {
@@ -847,19 +1022,26 @@ export function createJointsPanel({ element, send, getViewer }) {
         element.replaceChildren();
         element.classList.toggle("ocp-joints-unlocked", unlocked);
         if (mechanism === null) return;
+        // Choices alone: nothing moves, so no lock, sliders, configurations or collisions.
+        const jointed = mechanism.joints.length > 0;
         const header = make("div", "ocp-joints-header");
         header.append(
-            button("ocp-joints-title", `${collapsed ? "\u25b8" : "\u25be"} Joints`, collapsed ? "Show the joints" : "Fold the panel", () => {
-                collapsed = !collapsed;
-                render();
-            })
+            button(
+                "ocp-joints-title",
+                `${collapsed ? "\u25b8" : "\u25be"} ${jointed ? "Joints" : "Choices"}`,
+                collapsed ? "Show the panel" : "Fold the panel",
+                () => {
+                    collapsed = !collapsed;
+                    render();
+                }
+            )
         );
         if (pausedBy !== null) {
             header.append(make("span", "ocp-joints-paused", `paused: ${pausedBy}`));
             header.title = "The poses step aside while explode, the model's animation or the compare moves run";
         }
         const tools = make("span", "ocp-joints-tools");
-        if (unlocked) {
+        if (unlocked && jointed) {
             // Reserved for ticket 06: the grabbed point follows the mouse.
             const ik = button("ocp-joints-ik", "IK", "IK, the grabbed point follows the mouse: not yet (ticket 06)", () => {});
             ik.disabled = true;
@@ -874,20 +1056,40 @@ export function createJointsPanel({ element, send, getViewer }) {
             () => setUnlocked(!unlocked)
         );
         lock.classList.toggle("ocp-joints-on", unlocked);
-        tools.append(lock);
+        if (jointed) tools.append(lock);
         header.append(tools);
         element.append(header);
         if (collapsed) return;
 
+        if (choices().length > 0) {
+            const list = make("div", "ocp-choices");
+            for (const choice of choices()) list.append(choiceRow(choice));
+            element.append(list);
+        }
+        if (jointed) renderJoints();
+        if (ghosted) {
+            const count = mechanism.pose_dependent.length;
+            element.append(make("div", "ocp-joints-hint", `${count} pose-dependent part${count === 1 ? "" : "s"} ghosted`));
+        }
+        if (notice !== null) element.append(make("div", "ocp-joints-notice", notice));
+        update();
+    }
+
+    /** The part of the panel that is about joints: their rows, the configurations, the collisions toggle. */
+    function renderJoints() {
         const joints = make("div", "ocp-joints-list");
         for (const [joint, depth] of treeOrder()) joints.append(jointRow(joint, depth));
         element.append(joints);
 
         const section = make("div", "ocp-joints-section");
         section.append(make("span", "", "Configurations"));
-        const playButton = button("ocp-joints-play", playing ? "\u25a0 stop" : "\u25b6 play", playing ? "Stop" : "Glide through the configurations, in a loop", () =>
-            playing ? (stopPlay(), render()) : play()
-        );
+        const playButton = button("ocp-joints-play", playing ? "\u25a0 stop" : "\u25b6 play", playing ? "Stop" : "Glide through the configurations, in a loop", () => {
+            if (!playing) return play();
+            // Stopped by Felix: the pose stays where the loop was, and the server hears it.
+            stopPlay();
+            render();
+            report();
+        });
         playButton.classList.toggle("ocp-joints-on", playing);
         section.append(playButton);
         element.append(section);
@@ -919,12 +1121,6 @@ export function createJointsPanel({ element, send, getViewer }) {
         collisions.append(toggle, make("span", "ocp-joints-count"));
         element.append(collisions, make("ul", "ocp-joints-pairs"));
         renderPairs();
-        if (ghosted) {
-            const count = mechanism.pose_dependent.length;
-            element.append(make("div", "ocp-joints-hint", `${count} pose-dependent part${count === 1 ? "" : "s"} ghosted`));
-        }
-        if (notice !== null) element.append(make("div", "ocp-joints-notice", notice));
-        update();
     }
 
     /** The values on the sliders, fields and followers, and which configuration is current. */
@@ -978,10 +1174,16 @@ export function createJointsPanel({ element, send, getViewer }) {
         rows = new Map();
         configItems = [];
         const next = shapes?.mechanism;
-        mechanism = Array.isArray(next?.joints) && next.joints.length > 0 ? next : null;
+        const has = (list) => Array.isArray(list) && list.length > 0;
+        mechanism = Array.isArray(next?.joints) && (has(next.joints) || has(next.choices)) ? next : null;
         tabId = mechanism === null ? null : tabIdOf(shapes);
+        // The model is built for each choice's `at`, whatever was picked
+        // for the model before it: before pose() below, which ghosts for a
+        // choice that waits.
+        chosen = mechanism === null ? {} : Object.fromEntries(choices().map((choice) => [choice.name, choice.at]));
         if (mechanism === null) {
             held = null;
+            reported = null;
             dragStart = null;
             // clear() took the gizmos already; say so in case it did not.
             if (unlocked) getViewer()?.setJointGizmos?.(null);
@@ -1007,6 +1209,9 @@ export function createJointsPanel({ element, send, getViewer }) {
         held = known ?? {};
         heldByTab.set(tabId, held);
         pose(start);
+        // An arrival is not Felix's change: nothing is sent, and what he
+        // changes is measured from here.
+        markReported();
         pausedBy = viewer?.groupPosesPausedBy?.() ?? null;
         notice = null;
         render();
@@ -1031,6 +1236,8 @@ export function createJointsPanel({ element, send, getViewer }) {
                 return;
             }
             pose(resolved);
+            // Still the show's pose, arriving late: not Felix's change.
+            markReported();
             settle();
         }
         render();
@@ -1068,21 +1275,35 @@ export function createJointsPanel({ element, send, getViewer }) {
         }
         pose(mine);
         render();
+        report();
         return "copied";
     }
 
     /**
      * What Copy for agent appends while the pose is not as built:
      * ` | pose: pitch=80 yaw=40`, with the configuration's name when it is at
-     * one (` | pose "task": pitch=80 yaw=40`); "" as built or without joints.
+     * one (` | pose "task": pitch=80 yaw=40`); and, while a choice waits for
+     * its rebuild, every choice's option, so the agent reads what Felix asked
+     * for and not only what is drawn: ` | choices: drum=inside side=inboard`.
+     * "" as built or without a mechanism.
      */
     function agentSuffix() {
-        if (mechanism === null || isAsBuilt(mechanism, values)) return "";
-        const named = currentConfiguration();
-        const list = leaders()
-            .map((joint) => `${joint.name}=${formatValue(values[joint.name])}`)
-            .join(" ");
-        return named === null ? ` | pose: ${list}` : ` | pose "${named}": ${list}`;
+        if (mechanism === null) return "";
+        let suffix = "";
+        if (!isAsBuilt(mechanism, values)) {
+            const named = currentConfiguration();
+            const list = leaders()
+                .map((joint) => `${joint.name}=${formatValue(values[joint.name])}`)
+                .join(" ");
+            suffix = named === null ? ` | pose: ${list}` : ` | pose "${named}": ${list}`;
+        }
+        if (waitingChoices().length > 0) {
+            const list = choices()
+                .map((choice) => `${word(choice.name)}=${word(chosen[choice.name])}`)
+                .join(" ");
+            suffix += ` | choices: ${list}`;
+        }
+        return suffix;
     }
 
     /** For tests and the console: what the panel holds now. */
@@ -1091,6 +1312,8 @@ export function createJointsPanel({ element, send, getViewer }) {
             tab: tabId,
             values: { ...values },
             held: held === null ? null : { ...held },
+            choices: { ...chosen },
+            waiting: mechanism === null ? [] : waitingChoices().map((choice) => choice.name),
             poses: Object.fromEntries([...heldByTab].map(([id, pose]) => [id, { ...pose }])),
             current: mechanism === null ? null : currentConfiguration(),
             pending,

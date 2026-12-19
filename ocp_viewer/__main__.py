@@ -416,23 +416,41 @@ def main(ctx, **kwargs):
 @click.option("--project", default=None, help="The tab's project, as show(project=) names it")
 @click.option("--scene", default=None, help="The tab, as show(scene=) names it")
 @click.option("--port", type=click.INT, default=None, help="The running viewer's port (default: the one show() finds)")
-def poses(project, scene, port):
+@click.option(
+    "--current",
+    is_flag=True,
+    help="Print the pose the tab was left in instead, as ocp_viewer.current_pose() returns it (null: none sent yet)",
+)
+def poses(project, scene, port, current):
     """Print the configurations saved in a viewer tab, as JSON.
 
     Without --project and --scene, the tab on screen; with --project alone,
     the tab that project last had on screen. Prints the viewer's answer:
-    {"tab", "project", "scene", "closed", "poses": [{"name", "values", "note",
-    "time"}]}, where each pose's values go to show(pose=...) as they are.
+    {"tab", "project", "scene", "closed", "poses": [{"name", "values",
+    "choices", "note", "time"}]}, where each pose's values go to
+    show(pose=...) as they are.
+
+    With --current, the pose the user left the tab in: {"values": {joint:
+    number}, "choices": {name: option}, "time": seconds}, or null while the
+    page has sent none.
     """
     from ocp_viewer.comms import comms
-    from ocp_viewer.show import ask_saved_poses
+    from ocp_viewer.show import ask_saved_poses, current_pose
 
+    if current:
+        try:
+            pose = current_pose(project, scene, port)
+        except RuntimeError as ex:
+            raise click.ClickException(str(ex)) from ex
+        sys.stdout.write(orjson.dumps(pose, option=orjson.OPT_INDENT_2).decode("utf-8") + "\n")
+        return
     answer = ask_saved_poses(project, scene, port)
     if answer is None:
         raise click.ClickException(f"No viewer answered on port {port or comms.port}")
     if not answer.get("ok"):
         raise click.ClickException(answer.get("error") or "The viewer has no such tab")
-    answer = {key: value for key, value in answer.items() if key not in ("command", "ok")}
+    # `current` is --current's: this prints what it always printed.
+    answer = {key: value for key, value in answer.items() if key not in ("command", "ok", "current")}
     sys.stdout.write(orjson.dumps(answer, option=orjson.OPT_INDENT_2).decode("utf-8") + "\n")
 
 

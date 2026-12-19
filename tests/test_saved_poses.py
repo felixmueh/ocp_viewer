@@ -5,7 +5,8 @@ renames and deletes with tab actions (`sockets._saved_pose`); every page is
 sent the strip again, whose tab entries carry `saved_poses`. They belong to
 the tab: a new show into it keeps them, a restart keeps them, and a show into
 the name of a closed tab takes them over. Agents read them with
-`ocp_viewer.saved_poses` and `python -m ocp_viewer poses`.
+`ocp_viewer.saved_poses` and `python -m ocp_viewer poses`. A configuration
+holds the model's choices too (`choices`, the option by choice name).
 """
 
 import orjson
@@ -81,6 +82,21 @@ def test_a_saved_configuration_comes_back_with_the_strip(wrist):
     assert isinstance(pose["time"], float)
 
 
+def test_a_saved_configuration_holds_the_choices(wrist):
+    r, page = wrist
+    tab_action(
+        page, "save_pose", id=LAMP_WRIST, name="inside", values={"pitch": 20}, choices={"drum": "inside"}, note=None
+    )
+    tab = next(tab for tab in next_tabs(page)["tabs"] if tab["id"] == LAMP_WRIST)
+    assert tab["saved_poses"][0]["choices"] == {"drum": "inside"}
+    # One saved without (a model with no choices) has none, under the same key.
+    tab_action(page, "save_pose", id=LAMP_WRIST, name="plain", values={"pitch": 1})
+    tab = next(tab for tab in next_tabs(page)["tabs"] if tab["id"] == LAMP_WRIST)
+    assert [pose["choices"] for pose in tab["saved_poses"]] == [{"drum": "inside"}, {}]
+    poses = ocp_viewer.saved_poses(project="lamp", scene="wrist", port=r.port)
+    assert [(pose["name"], pose["choices"]) for pose in poses] == [("inside", {"drum": "inside"}), ("plain", {})]
+
+
 def test_saving_under_a_name_again_replaces_it_in_its_place(wrist):
     _r, page = wrist
     tab_action(page, "save_pose", id=LAMP_WRIST, name="a", values={"pitch": 1})
@@ -125,6 +141,8 @@ def test_what_cannot_be_done_comes_back_as_the_notice(wrist):
         {"action": "save_pose", "id": LAMP_WRIST, "name": "a", "values": {"pitch": True}},
         {"action": "save_pose", "id": LAMP_WRIST, "name": "a", "values": [1]},
         {"action": "save_pose", "id": LAMP_WRIST, "name": "a", "values": {"pitch": 1}, "note": 3},
+        {"action": "save_pose", "id": LAMP_WRIST, "name": "a", "values": {"pitch": 1}, "choices": {"drum": 2}},
+        {"action": "save_pose", "id": LAMP_WRIST, "name": "a", "values": {"pitch": 1}, "choices": ["inside"]},
         {"action": "save_pose", "id": "no such tab", "name": "a", "values": {"pitch": 1}},
         {"action": "rename_pose", "id": LAMP_WRIST, "name": "a", "new_name": ""},
     ],
@@ -166,11 +184,33 @@ def test_a_restart_keeps_them(wrist):
         assert saved_in(next_tabs(fresh)) == [("too close", {"pitch": 120.0}, "rim hits")]
 
 
+def test_a_restart_keeps_the_choices_and_one_saved_before_there_were_choices_still_loads(wrist):
+    r, page = wrist
+    tab_action(page, "save_pose", id=LAMP_WRIST, name="old", values={"pitch": 120})
+    next_tabs(page)
+    tab_action(page, "save_pose", id=LAMP_WRIST, name="inside", values={"pitch": 20}, choices={"drum": "inside"})
+    next_tabs(page)
+    # As a viewer from before choices wrote it: the entry without the key.
+    del r.viewer.tabs.get(LAMP_WRIST).saved_poses[0]["choices"]
+    r.viewer.store.save()
+    page.close()
+    again = r.restart()
+    poses = again.viewer.tabs.get(LAMP_WRIST).saved_poses
+    assert [(p["name"], p["values"], p["choices"]) for p in poses] == [
+        ("old", {"pitch": 120.0}, {}),
+        ("inside", {"pitch": 20.0}, {"drum": "inside"}),
+    ]
+    assert [p["choices"] for p in ocp_viewer.saved_poses(project="lamp", scene="wrist", port=again.port)] == [
+        {},
+        {"drum": "inside"},
+    ]
+
+
 def test_a_show_into_a_closed_tab_s_name_takes_them_over(wrist):
     r, page = wrist
     r.python("D", model("other", scene="shade"))
     next_tabs(page)
-    tab_action(page, "save_pose", id=LAMP_WRIST, name="too close", values={"pitch": 120})
+    tab_action(page, "save_pose", id=LAMP_WRIST, name="too close", values={"pitch": 120}, choices={"drum": "inside"})
     next_tabs(page)
     tab_action(page, "close", id=LAMP_WRIST)
     r.wait(lambda viewer: LAMP_WRIST not in viewer.tabs)
@@ -181,7 +221,8 @@ def test_a_show_into_a_closed_tab_s_name_takes_them_over(wrist):
     r.viewer.store.flush()  # the closed tab written: its record keeps only what names it
     r.python("D", model("A anew"))
     r.wait(lambda viewer: LAMP_WRIST in viewer.tabs)
-    assert [p["name"] for p in r.viewer.tabs.get(LAMP_WRIST).saved_poses] == ["too close"]
+    saved = r.viewer.tabs.get(LAMP_WRIST).saved_poses
+    assert [(p["name"], p["choices"]) for p in saved] == [("too close", {"drum": "inside"})]
 
 
 # ==============================================================================

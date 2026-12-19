@@ -54,7 +54,7 @@ from ._version import __version__
 from .annotations import Dim, Highlight, Label
 from .comms import *
 from .config import *
-from .mechanism import Joint, Pose
+from .mechanism import Choice, Joint, Pose
 from .show import *
 
 # The union of the star-imported __all__s plus the explicit imports above, so
@@ -65,6 +65,7 @@ __all__ = [
     "Animation",
     "BaseColorMap",
     "Camera",
+    "Choice",
     "Collapse",
     "ColorMap",
     "Dim",
@@ -86,6 +87,7 @@ __all__ = [
     "UiTab",
     "combined_config",
     "comms",
+    "current_pose",
     "find_and_set_port",
     "get_colormap",
     "get_default",

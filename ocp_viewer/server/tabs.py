@@ -71,6 +71,11 @@ version step. The page sends save, rename and delete (sockets.py, `_tab`)
 and is sent them with the strip (`describe`); agents read them back
 (sockets.py, `_poses`).
 
+And the pose Felix left it in (`Tab.current_pose`): the page sends it when he
+lets go of a joint or picks a choice, and a script that rebuilds the model
+for it reads it back the same way. In memory only: it says what Felix just
+did, which a restart of the viewer has no use for.
+
 The tabs, with their versions, are kept on disk and come back after a
 restart (tab_store.py, `restore`); the pins are not.
 
@@ -226,8 +231,12 @@ class Tab:
     # When its scene last arrived, in models since the viewer started.
     updated: int = 0
     # The configurations Felix saved, in the order he saved them:
-    # {"name", "values": {joint: number}, "note": str | None, "time": epoch s}.
+    # {"name", "values": {joint: number}, "choices": {choice: option},
+    #  "note": str | None, "time": epoch s}.
     saved_poses: list[dict] = field(default_factory=list)
+    # The pose the page last sent for the tab, None until it has:
+    # {"values": {joint: number}, "choices": {choice: option}, "time": epoch s}.
+    current_pose: dict | None = None
 
     @property
     def scene(self):
@@ -276,9 +285,9 @@ class Tab:
     # read the mechanism (models are relayed as they came), and a saved pose
     # outlives the joints it names, as the page's pose kept by joint name does.
 
-    def save_pose(self, name, values, note, now):
+    def save_pose(self, name, values, note, now, choices=None):
         """Save the configuration `name`, replacing one of that name in its place."""
-        pose = {"name": name, "values": values, "note": note, "time": now}
+        pose = {"name": name, "values": values, "choices": choices or {}, "note": note, "time": now}
         for index, saved in enumerate(self.saved_poses):
             if saved["name"] == name:
                 self.saved_poses[index] = pose
@@ -302,6 +311,10 @@ class Tab:
         self.saved_poses = kept
         return None
 
+    def keep_current_pose(self, values, choices, now):
+        """Keep the pose the page sent: the joints' values and the choices' options, and when it arrived."""
+        self.current_pose = {"values": values, "choices": choices, "time": now}
+
     def keep_new_version(self, scene, name, now, pinned=()):
         """Put `scene` on top as the newest version; drop the oldest beyond `MAX_VERSIONS`.
 
@@ -324,6 +337,15 @@ class Tab:
             del self.versions[dropped]
             if dropped < self.version_index:
                 self.version_index -= 1
+
+
+def copy_of_saved_pose(pose):
+    """A saved configuration as a dict of its own, for another tab or another thread to hold.
+
+    With `choices`, which one saved before there were choices lacks: every
+    reader (the page, `saved_poses`) then finds the key.
+    """
+    return dict(pose, values=dict(pose["values"]), choices=dict(pose.get("choices") or {}))
 
 
 def _home_relative(path):

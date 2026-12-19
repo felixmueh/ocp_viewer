@@ -35,6 +35,7 @@ from ocp_viewer.config import config
 
 __all__ = [
     "Animation",
+    "current_pose",
     "get_colormap",
     "get_last_paths",
     "ignore_camera_warnings",
@@ -96,11 +97,12 @@ def open_file(path, port=None):
 
 
 def ask_saved_poses(project=None, scene=None, port=None):
-    """The viewer's answer about a tab's saved configurations, or None when no viewer answered.
+    """The viewer's answer about a tab's saved configurations and current pose, or None when no viewer answered.
 
     The answer (server/sockets.py, `_poses`): `{"command": "poses", "ok": true,
     "tab": id, "project": P, "scene": S, "closed": bool, "poses": [{"name",
-    "values", "note", "time"}, ...]}`, or `{"command": "poses", "ok": false,
+    "values", "choices", "note", "time"}, ...], "current": {"values",
+    "choices", "time"} | null}`, or `{"command": "poses", "ok": false,
     "error": why, "tab_exists": false}`. Neither project nor scene asks about
     the tab on screen; a project alone about the tab it last had on screen.
     """
@@ -114,9 +116,11 @@ def ask_saved_poses(project=None, scene=None, port=None):
 
 
 def saved_poses(project=None, scene=None, port=None):
-    """The configurations Felix saved in a viewer tab: `[{"name", "values", "note", "time"}, ...]`.
+    """The configurations Felix saved in a viewer tab: `[{"name", "values", "choices", "note", "time"}, ...]`.
 
     `values` are joint values by joint name, as `show(pose=...)` takes them;
+    `choices` the option of each of the model's choices by name (empty for a
+    model without, and for a configuration saved before there were choices);
     `time` is when it was saved (seconds since the epoch). The tab is
     `scene` in `project`, as `show(scene=, project=)` names it; with neither,
     the tab on screen; with a project alone, the tab that project last had on
@@ -129,6 +133,39 @@ def saved_poses(project=None, scene=None, port=None):
     if not answer.get("ok"):
         raise RuntimeError(answer.get("error") or "The viewer has no such tab")
     return answer["poses"]
+
+
+def current_pose(project=None, scene=None, port=None):
+    """The pose Felix left a viewer tab in: `{"values": {joint: number}, "choices": {name: option}, "time": float}`.
+
+    For a script that rebuilds what follows from the positions (a belt, a
+    rope, a spring) when Felix lets go of a joint, or builds another option
+    when he picks one: poll this and compare `time`, when the page sent the
+    pose (seconds since the epoch). The page sends it whenever he changes
+    the tab's pose and lets go (a drag or slider released, a number typed, a
+    configuration clicked, a choice picked), never for a model that arrives,
+    so the script's own show does not look like a change.
+
+    `values` are the joints with a slider, by name, as `show(pose=...)`
+    takes them and unrounded; `choices` the option picked for each of the
+    model's choices. None while the page has sent none for the tab: nothing
+    moved there since the viewer started (it is not kept across a restart)
+    or since the tab was closed. The tab is named as for `saved_poses`, with
+    the same errors: RuntimeError when no viewer answers or there is no such
+    tab.
+    """
+    answer = ask_saved_poses(project, scene, port)
+    if answer is None:
+        raise RuntimeError(f"No viewer answered on port {port or comms.port}")
+    if not answer.get("ok"):
+        raise RuntimeError(answer.get("error") or "The viewer has no such tab")
+    if "current" not in answer:
+        # A viewer started before this feature answers `poses` without it.
+        raise RuntimeError(
+            f"The viewer on port {port or comms.port} is older than this ocp_viewer and keeps no current pose: "
+            "restart it"
+        )
+    return answer["current"]
 
 
 # The core's Animation, bound like the show family: `Animation()` constructs
