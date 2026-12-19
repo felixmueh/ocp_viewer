@@ -45,14 +45,27 @@ shows what the last `show()` would have shown, not what the last page showed.
 #
 
 import codecs
+import time
 import uuid
 import weakref
+from dataclasses import dataclass
 
 import orjson
 
 # The camera modes that carry the page's previous camera over to the new model.
 # A page that connects later has no previous camera but the logo's.
 CARRY_OVER_CAMERA = ("keep", "center")
+
+
+# How long a model kept on disk stays in memory unused (`Scene.unload`).
+IDLE_S = 300
+
+
+@dataclass(frozen=True)
+class OnDisk:
+    """What `Scene.stored` gives for a model that is only on disk: the digest it is kept under (tab_store.py)."""
+
+    digest: str
 
 
 # Every scene with a model, by its key, for a page that asks for the model a
@@ -68,8 +81,7 @@ def model_by_key(key):
         return None
     # Escaped once: a model kept from before the server did it (on disk, from
     # an older viewer) would be escaped again on every send.
-    scene._base = ascii_json(scene._base)
-    return scene._base
+    return scene._text()
 
 
 def keyed(key):
@@ -90,6 +102,12 @@ class Scene:
         # None until needed.
         self._key = None
         self._config = None
+        # Where the model is on disk, once the tab store wrote it: (digest,
+        # path). With it, `_base` may be None, the model unloaded while unused
+        # (`unload`), and read back when it is needed (`_text`).
+        self._file = None
+        # When the model's text was last needed (time.monotonic()).
+        self._used = time.monotonic()
         # Config keys set by `ui` messages since the model, in the order they
         # were last set, so a replay applies them in the order that won.
         self._ui = {}
@@ -113,6 +131,8 @@ class Scene:
             if not (isinstance(shapes, dict) and shapes.get("parts")):
                 return False
             self._base = _for_a_new_page(payload, message)
+            self._file = None
+            self._used = time.monotonic()
             self._has_model = True
             self._new_key(_new_page_config(message.get("config")))
             self._ui = {}
@@ -121,6 +141,7 @@ class Scene:
 
         if kind == "clear":
             self._base = payload
+            self._file = None
             self._has_model = False
             self._key = self._config = None
             self._ui = {}
@@ -154,6 +175,32 @@ class Scene:
         self._config = config
         _by_key[self._key] = self
 
+    def _text(self):
+        """The model message, or the clear, read back from disk if it was unloaded; None for an empty scene."""
+        if self._base is None and self._file is not None:
+            # Escaped as a model that arrives now is: one kept by an older
+            # viewer may hold raw characters beyond ASCII. Then it differs from
+            # the file, which the store writes again, escaped.
+            self._base = ascii_json(self._file[1].read_text("utf-8"))
+        self._used = time.monotonic()
+        return self._base
+
+    def is_empty(self):
+        """Whether nothing was ever shown in this scene: `messages()` is empty, without reading a model back."""
+        return self._base is None and self._file is None
+
+    def on_disk(self, text, digest, path):
+        """The tab store wrote `text` under `digest` to `path`: if that is still this scene's model, it may be unloaded."""
+        if self._base is text and self._has_model:
+            self._file = (digest, path)
+
+    def unload(self, idle_since):
+        """Let go of the model's text if it is on disk and was not needed since `idle_since`; whether it did."""
+        if self._base is None or self._file is None or self._used >= idle_since:
+            return False
+        self._base = None
+        return True
+
     @property
     def key(self):
         """The name of the model on screen in this scene, None without a model."""
@@ -162,16 +209,24 @@ class Scene:
     def stored(self):
         """What the scene is made of, for keeping it on disk (tab_store.py): (model or clear, has_model, ui, animation).
 
-        The messages as kept, the `ui` config as a copy.
+        The messages as kept, the `ui` config as a copy; a model only on disk
+        as `OnDisk`, so writing the tabs does not read it back.
         """
-        return self._base, self._has_model, dict(self._ui), self._animation
+        base = OnDisk(self._file[0]) if self._base is None and self._file is not None else self._base
+        return base, self._has_model, dict(self._ui), self._animation
 
     @classmethod
-    def restored(cls, base, has_model, ui, animation):
-        """The scene `stored` described, back from disk."""
+    def restored(cls, base, has_model, ui, animation, file=None):
+        """The scene `stored` described, back from disk.
+
+        `file`, (digest, path), is where the model is: it is then read when
+        first needed, and `base` is None.
+        """
         scene = cls()
         scene._base, scene._has_model, scene._ui, scene._animation = base, has_model, dict(ui), animation
-        if has_model and base is not None:
+        if has_model and file is not None:
+            scene._file = file
+        if has_model and (base is not None or file is not None):
             scene._new_key()
         return scene
 
@@ -181,7 +236,7 @@ class Scene:
         For the comparison (compare.py), which composes several tabs' models
         into one; decoded on each call, since it caches what it composes.
         """
-        return orjson.loads(self._base) if self._has_model and self._base is not None else None
+        return orjson.loads(self._text()) if self._has_model and not self.is_empty() else None
 
     def page_messages(self, camera=None):
         """The messages that draw this scene for a page that keeps models (`messages` for `camera`).
@@ -191,7 +246,7 @@ class Scene:
         memory, a version step in a fraction of the time; one that has not
         asks for it by its key (`model_by_key`), and gets it after `keyed`.
         """
-        if self._base is None:
+        if self.is_empty():
             return []
         if not self._has_model:
             return [self._base]
@@ -203,7 +258,7 @@ class Scene:
 
     def _model_config(self):
         if self._config is None:
-            self._config = orjson.loads(self._base).get("config") or {}
+            self._config = orjson.loads(self._text()).get("config") or {}
         return self._config
 
     def _after_model(self):
@@ -229,9 +284,9 @@ class Scene:
         - a camera (`CAMERA_KEYS` and their values), for a page returning to a
           project: the camera it had when it left.
         """
-        if self._base is None:
+        if self.is_empty():
             return []
-        base = self._base
+        base = self._text()
         if camera is not None and self._has_model:
             base = _with_camera(base, camera)
         return [base] + self._after_model()

@@ -131,7 +131,7 @@ class FileTabs:
         viewer = self.viewer
         with viewer.scene_lock:
             tab = viewer.tabs.get(name)
-            if tab is not None and tab.scene.messages():
+            if tab is not None and not tab.scene.is_empty():
                 if by == BY_PAGE or viewer.tabs.in_project_on_screen(tab):
                     switched, camera = viewer.tabs.select(name, page_camera(viewer))
                     if switched:
@@ -185,7 +185,7 @@ class FileTabs:
                 tab = viewer.tabs.get(name)
                 if tab is not None:
                     tab.opening = None
-                    if created and not tab.scene.messages():
+                    if created and tab.scene.is_empty():
                         viewer.tabs.close(name)
                     else:
                         tab.error = error

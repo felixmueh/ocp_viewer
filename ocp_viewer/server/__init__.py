@@ -111,6 +111,8 @@ def create_server(params):
     # The tabs of the last run on this port, before any page can connect, and
     # the measure tools on the one on screen in place of the logo.
     viewer.store.restore()
+    # Models on disk leave memory while unused, and come back when needed.
+    viewer.store.sweep_idle()
     model = screen_backend(viewer)
     if model is not None:
         viewer.backend.handle_event(model, MessageType.DATA)

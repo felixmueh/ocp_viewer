@@ -499,7 +499,7 @@ class Tabs:
             looking_back = False
             changed = True
         else:
-            had_scene = bool(tab.versions[-1].scene.messages())
+            had_scene = not tab.versions[-1].scene.is_empty()
             # Felix is stepping through this tab's older versions: he stays.
             # Otherwise the tab shows its newest version from now on, set
             # before a new version is kept so that the cap drops the oldest,

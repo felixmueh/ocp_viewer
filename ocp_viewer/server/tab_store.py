@@ -61,7 +61,7 @@ from pathlib import Path
 
 import orjson
 
-from .scene import Scene
+from .scene import IDLE_S, OnDisk, Scene
 from .tabs import FILE, OTHER, FileSignature, Tab, Version
 
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "ocp_viewer"
@@ -220,12 +220,7 @@ class TabStore:
         try:
             versions = [
                 Version(
-                    scene=Scene.restored(
-                        self._read(version["model"]),
-                        version["has_model"],
-                        version["ui"],
-                        self._read(version["animation"]),
-                    ),
+                    scene=self._scene_from(version),
                     backend=self._read(version["backend"]),
                     time=version["time"],
                     name=version["name"],
@@ -242,6 +237,17 @@ class TabStore:
             changed=entry["changed"],
             updated=entry["updated"],
         )
+
+    def _scene_from(self, version):
+        """A version's Scene, its model left on disk until it is needed (`Scene._text`); a clear is read."""
+        digest = version["model"]
+        animation = self._read(version["animation"])
+        if not version["has_model"] or digest is None:
+            return Scene.restored(self._read(digest), version["has_model"], version["ui"], animation)
+        path = self._messages / f"{digest}.json"
+        if not path.exists():
+            raise FileNotFoundError(path)
+        return Scene.restored(None, True, version["ui"], animation, file=(digest, path))
 
     def _read(self, digest):
         """The message stored under `digest`, or None for none."""
@@ -262,7 +268,7 @@ class TabStore:
         A tab that never drew anything (a file that could not be read) is
         not kept.
         """
-        if not any(version.scene.messages() for version in tab.versions):
+        if all(version.scene.is_empty() for version in tab.versions):
             return
         signature = self.viewer.files.signature(tab.path) if tab.kind == FILE else None
         # A tab of this name closed before, then shown into afresh and closed
@@ -422,10 +428,16 @@ class TabStore:
         _write_file(self._index, orjson.dumps(index))
 
         # A closed tab written is on disk only from now on: its versions, and
-        # with them its messages, are let go.
+        # with them its messages, are let go. An open tab's models are on disk
+        # too, so they may leave memory while unused (`unload_idle`).
         with self.viewer.scene_lock:
             for record, entry in newly_closed:
                 record.entry, record.tab = entry, _tab_named_by(entry)
+            for scene in self._open_scenes():
+                text = scene.stored()[0]
+                known = open_messages.get(id(text))
+                if known is not None and known[0] is text:
+                    scene.on_disk(text, known[1], self._messages / f"{known[1]}.json")
         self._digests = open_messages
 
         # The message files this index names no more: dropped versions and
@@ -437,6 +449,39 @@ class TabStore:
             (self._messages / f"{digest}.json").unlink(missing_ok=True)
         self._written &= named
 
+    def _open_scenes(self):
+        """Every version's Scene of the open tabs; under the scene lock."""
+        tabs = self.viewer.tabs
+        return [version.scene for name in tabs.names() for version in tabs.get(name).versions]
+
+    def unload_idle(self, idle_s=IDLE_S):
+        """Let go of the models that are on disk and were not needed for `idle_s` seconds; how many.
+
+        The writer's map of message strings holds them too, so a write follows,
+        which leaves them out of it (they are `OnDisk` now); a model needed
+        again is read back from its file (`Scene._text`).
+        """
+        since = time.monotonic() - idle_s
+        with self.viewer.scene_lock:
+            unloaded = sum(scene.unload(since) for scene in self._open_scenes())
+        if unloaded:
+            self.save()
+        return unloaded
+
+    def sweep_idle(self, every_s=60):
+        """Call `unload_idle` every `every_s` seconds from now on, on a daemon timer."""
+
+        def tick():
+            try:
+                self.unload_idle()
+            except Exception as ex:  # noqa: BLE001 - the sweep must keep running
+                print(f"Warning: could not unload idle models: {ex!r}")
+            self.sweep_idle(every_s)
+
+        timer = threading.Timer(every_s, tick)
+        timer.daemon = True
+        timer.start()
+
     def _store_messages(self, entry, digests):
         """Write the entry's messages not on disk yet and put their digests in their place.
 
@@ -446,6 +491,10 @@ class TabStore:
             for key in MESSAGE_KEYS:
                 message = version[key]
                 if message is None:
+                    continue
+                if isinstance(message, OnDisk):
+                    # Unloaded from memory (`Scene.unload`): on disk already.
+                    version[key] = message.digest
                     continue
                 known = self._digests.get(id(message))
                 if known is not None and known[0] is message:
