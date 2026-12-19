@@ -199,6 +199,14 @@
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
 }
 
+/* A tab's right-click menu */
+.ocp-tab-menu.ocp-tab-context {
+    display: flex;
+    flex-direction: column;
+    width: auto;
+    padding: 4px;
+}
+
 .ocp-tab-menu input {
     box-sizing: border-box;
     width: 100%;

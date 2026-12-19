@@ -35,7 +35,60 @@
  * the last ten under "Recently closed", and `u` reopens the most recent one
  * (free in the viewer's keymap and the compare keys). The server puts it back
  * at its place in its project's row and on screen.
+ *
+ * Right-click a tab for its menu: Copy name (`project: scene`, or a file
+ * tab's path) and Copy for agent, one line that names the tab with its
+ * version, how to show into it, and its `/go` link (server/pages.py).
  */
+
+/** The tab's name: a file tab's absolute path, else `project: scene`, without the version. */
+export function tabName(tab) {
+    if (tab.path !== null) return tab.path;
+    return tab.project === null ? tab.label : `${tab.project}: ${tab.label}`;
+}
+
+/**
+ * One line for a coding agent: the tab as the page title names it (with the
+ * version on screen), how to reach it from Python, and the link that puts it
+ * on screen. `origin` is the server's, as the page reached it.
+ */
+export function tabReference(tab, origin) {
+    if (tab.path !== null) {
+        const link = `${origin}/go?${new URLSearchParams({ file: tab.path })}`;
+        return `viewer file tab "${tab.title}" | file ${tab.path} | ${link}`;
+    }
+    const query = tab.project === null ? { tab: tab.label } : { project: tab.project, tab: tab.label };
+    const project = tab.project === null ? "" : `project="${tab.project}", `;
+    return (
+        `viewer tab "${tab.title}" | show(..., ${project}scene="${tab.label}")` +
+        ` | ${origin}/go?${new URLSearchParams(query)}`
+    );
+}
+
+/**
+ * Copy `text` from inside a click: the hidden-textarea copy first, which
+ * needs no permission (a page reached by a LAN name is no secure context, so
+ * it has no `navigator.clipboard`), else the Clipboard API.
+ */
+function copyText(text) {
+    const previous = document.activeElement;
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.left = "-9999px";
+    document.body.append(area);
+    area.select();
+    let copied = false;
+    try {
+        copied = document.execCommand("copy");
+    } catch {
+        copied = false;
+    }
+    area.remove();
+    if (previous instanceof HTMLElement) previous.focus({ preventScroll: true });
+    if (!copied) navigator.clipboard?.writeText(text).catch(() => {});
+}
 
 /**
  * @param element  the strip's element, above the viewer's container
@@ -336,7 +389,33 @@ export function createTabStrip({ element, send, onResize }) {
         input.focus();
     }
 
+    /** The tab's right-click menu at the pointer: Copy for agent, Copy name. */
+    function openContextMenu(event, tab) {
+        closeMenu();
+        menu = div("ocp-tab-menu ocp-tab-context");
+        menu.classList.toggle("ocp-tabs-dark", element.classList.contains("ocp-tabs-dark"));
+        const item = (text, title, copy) =>
+            button("ocp-tab-recent-item", text, title, () => {
+                copyText(copy());
+                closeMenu();
+            });
+        menu.append(
+            item("Copy for agent", "The tab, its version, how to show into it and its link", () =>
+                tabReference(tab, window.location.origin)
+            ),
+            item("Copy name", tabName(tab), () => tabName(tab))
+        );
+        menu.addEventListener("click", (e) => e.stopPropagation());
+        menu.addEventListener("contextmenu", (e) => e.preventDefault());
+        menu.style.left = `${event.clientX}px`;
+        menu.style.top = `${event.clientY}px`;
+        document.body.append(menu);
+    }
+
     document.addEventListener("click", closeMenu);
+    document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") closeMenu();
+    });
 
     function handle(message) {
         element.replaceChildren();
@@ -394,6 +473,11 @@ export function createTabStrip({ element, send, onResize }) {
             // Middle click closes, as in a browser
             item.addEventListener("auxclick", (event) => {
                 if (event.button === 1) act("close", { id: tab.id });
+            });
+            item.addEventListener("contextmenu", (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                openContextMenu(event, tab);
             });
             draggable(item, tabRow, tab.id, rowIds, (index) => act("move", { id: tab.id, index }));
             dropTarget(item, tabRow, tab.id);
