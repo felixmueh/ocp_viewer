@@ -865,7 +865,7 @@ def _move_annotations(source, offset, into, first):
     for face in source.get("faces") or []:
         into.setdefault("faces", []).append({**face, "vertices": _moved_flat(face["vertices"], offset)})
     if first:
-        for key in ("caption", "scale_bar", "text_scale"):
+        for key in ("caption", "scale_bar", "text_scale", "hud"):
             if key in source:
                 into[key] = source[key]
 

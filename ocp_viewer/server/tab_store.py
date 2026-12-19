@@ -246,12 +246,13 @@ class TabStore:
         """A version's Scene, its model left on disk until it is needed (`Scene._text`); a clear is read."""
         digest = version["model"]
         animation = self._read(version["animation"])
+        annotations = self._read(version.get("annotations"))
         if not version["has_model"] or digest is None:
             return Scene.restored(self._read(digest), version["has_model"], version["ui"], animation)
         path = self._messages / f"{digest}.json"
         if not path.exists():
             raise FileNotFoundError(path)
-        return Scene.restored(None, True, version["ui"], animation, file=(digest, path))
+        return Scene.restored(None, True, version["ui"], animation, file=(digest, path), annotations=annotations)
 
     def _read(self, digest):
         """The message stored under `digest`, or None for none."""
@@ -499,7 +500,7 @@ class TabStore:
         """
         for version in entry["versions"]:
             for key in MESSAGE_KEYS:
-                message = version[key]
+                message = version.get(key)
                 if message is None:
                     continue
                 if isinstance(message, OnDisk):
@@ -520,7 +521,7 @@ class TabStore:
 
 
 # The keys of a version's entry that name a message file.
-MESSAGE_KEYS = ("model", "animation", "backend")
+MESSAGE_KEYS = ("model", "animation", "backend", "annotations")
 
 
 def _entry(tab, signature):
@@ -534,6 +535,9 @@ def _entry(tab, signature):
                 "has_model": has_model,
                 "ui": ui,
                 "animation": animation,
+                # The annotations an agent put in place of the model's own
+                # (`ocp_viewer.annotate`); an index from before has none.
+                "annotations": version.scene.annotations,
                 "backend": version.backend,
                 "time": version.time,
                 "name": version.name,
@@ -562,7 +566,7 @@ def _entry(tab, signature):
 
 
 def _digests_of(entry):
-    return [version[key] for version in entry["versions"] for key in MESSAGE_KEYS if version[key] is not None]
+    return [version[key] for version in entry["versions"] for key in MESSAGE_KEYS if version.get(key) is not None]
 
 
 def _tab_named_by(entry, **contents):

@@ -1459,3 +1459,64 @@ def test_annotations_on_a_jointed_part_follow_the_slider(gimbal):
     back = {text: (x, y) for text, x, y in drawn_texts(page)}
     assert "47.50" in back
     assert back["lamp"] != texts["lamp"]
+
+
+def test_a_live_label_and_a_plot_s_cursor_follow_the_slider(gimbal):
+    r, page = gimbal
+    show(r, labels=demo.LABELS, dims=demo.DIMS, hud=demo.hud())
+    wait_for(page, "viewer().rendered.scene.getObjectByName('annotationOverlay') !== undefined")
+    page.evaluate(
+        """() => {
+            const ctx = window.ocpViewerPage.viewer().rendered.scene.getObjectByName("annotationOverlay").ctx;
+            window.__images = [];
+            const drawImage = ctx.drawImage.bind(ctx);
+            ctx.drawImage = (...args) => { window.__images.push(args.slice(1)); drawImage(...args); };
+        }"""
+    )
+    overlay_texts(page)
+    slide(page, "pitch", 30)
+    page.wait_for_function("window.__drawnTexts.some(([text]) => text === 'pitch arm, 30°')")
+    # the plot is drawn, its picture loaded
+    page.wait_for_function("window.__images.length > 0")
+    overlay_texts(page)
+    slide(page, "pitch", -20)
+    page.wait_for_function("window.__drawnTexts.some(([text]) => text === 'pitch arm, -20°')")
+
+
+def test_an_agent_replaces_a_tab_s_annotations_and_keeps_its_model(gimbal):
+    r, page = gimbal
+    show(r, labels=[ocp_viewer.Label(LAMP_UNDERSIDE, "as shown", on="head")])
+    wait_for(page, "viewer().rendered.scene.getObjectByName('annotationOverlay') !== undefined")
+    slide(page, "pitch", 30)
+    groups = page.evaluate("window.__groups = window.ocpViewerPage.viewer().rendered.nestedGroup; true")
+    ocp_viewer.annotate(
+        project="joints-demo",
+        scene="gimbal",
+        labels=[ocp_viewer.Label(LAMP_UNDERSIDE, lambda pitch: f"lamp at {pitch:.0f}°", on="head")],
+        port=r.port,
+    )
+    overlay_texts_when = "(() => { const o = window.ocpViewerPage.viewer().rendered.scene.getObjectByName('annotationOverlay'); return o !== undefined && o.data.labels?.[0]?.text_table !== undefined; })()"
+    page.wait_for_function(overlay_texts_when)
+    # the model is the one drawn before, at the pose Felix left it in
+    assert groups and page.evaluate("window.__groups === window.ocpViewerPage.viewer().rendered.nestedGroup")
+    assert state(page)["values"]["pitch"] == 30
+    overlay_texts(page)
+    slide(page, "pitch", 20)
+    page.wait_for_function("window.__drawnTexts.some(([text]) => text === 'lamp at 20°')")
+
+    # Kept with the tab: a page that opens later draws them too.
+    scene = r.viewer.tabs.get(GIMBAL).versions[-1].scene
+    assert scene.annotations is not None
+    # A new model brings its own and drops them.
+    show(r)
+    assert r.viewer.tabs.get(GIMBAL).versions[-1].scene.annotations is None
+
+
+def test_annotate_names_what_is_wrong(gimbal):
+    r, _page = gimbal
+    with pytest.raises(RuntimeError, match="no tab"):
+        ocp_viewer.annotate(project="joints-demo", scene="nope", caption="x", port=r.port)
+    with pytest.raises(RuntimeError, match="names no part"):
+        ocp_viewer.annotate(
+            project="joints-demo", scene="gimbal", labels=[ocp_viewer.Label((0, 0, 0), "x", on="nope")], port=r.port
+        )

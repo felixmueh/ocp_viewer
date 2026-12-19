@@ -17,7 +17,9 @@ Only the last scene is kept, never a history, so memory stays at one model:
 
 Annotations (dims, labels, highlights, caption) travel inside the model message,
 and so does the view the show asked for (camera, clipping, tab), so they need
-nothing of their own here.
+nothing of their own here; except that an agent may replace them alone
+(`ocp_viewer.annotate`), with an `annotations` message kept after the model,
+the last one, as an animation is.
 
 The messages are kept as the strings Python sent: the page gets exactly the
 bytes it would have got, and nothing is re-encoded unless it has to change (see
@@ -112,6 +114,9 @@ class Scene:
         # were last set, so a replay applies them in the order that won.
         self._ui = {}
         self._animation = None
+        # The last `annotations` message since the model: they replace the
+        # model's own, which stays as it was shown (and cached by the page).
+        self._annotations = None
 
     def take_data(self, payload, message=None):
         """Keep a `D` message if it changes the scene; whether it was kept.
@@ -137,6 +142,7 @@ class Scene:
             self._new_key(_new_page_config(message.get("config")))
             self._ui = {}
             self._animation = None
+            self._annotations = None
             return True
 
         if kind == "clear":
@@ -146,10 +152,14 @@ class Scene:
             self._key = self._config = None
             self._ui = {}
             self._animation = None
+            self._annotations = None
             return True
 
         if kind == "animation" and self._has_model:
             self._animation = payload
+            return True
+        if kind == "annotations" and self._has_model:
+            self._annotations = payload
             return True
         return False
 
@@ -206,6 +216,11 @@ class Scene:
         """The name of the model on screen in this scene, None without a model."""
         return self._key if self._has_model else None
 
+    @property
+    def annotations(self):
+        """The `annotations` message that replaced the model's own, or None; for the tab store."""
+        return self._annotations
+
     def stored(self):
         """What the scene is made of, for keeping it on disk (tab_store.py): (model or clear, has_model, ui, animation).
 
@@ -216,14 +231,16 @@ class Scene:
         return base, self._has_model, dict(self._ui), self._animation
 
     @classmethod
-    def restored(cls, base, has_model, ui, animation, file=None):
+    def restored(cls, base, has_model, ui, animation, file=None, annotations=None):
         """The scene `stored` described, back from disk.
 
         `file`, (digest, path), is where the model is: it is then read when
-        first needed, and `base` is None.
+        first needed, and `base` is None. `annotations`: the message that
+        replaced the model's own (`annotations`).
         """
         scene = cls()
         scene._base, scene._has_model, scene._ui, scene._animation = base, has_model, dict(ui), animation
+        scene._annotations = annotations if has_model else None
         if has_model and file is not None:
             scene._file = file
         if has_model and (base is not None or file is not None):
@@ -267,6 +284,8 @@ class Scene:
             replay.append(orjson.dumps({"type": "ui", "config": self._ui}).decode("utf-8"))
         if self._animation is not None:
             replay.append(self._animation)
+        if self._annotations is not None:
+            replay.append(self._annotations)
         # TODO: a `set_relative_time` command after the animation is not kept,
         # so a replayed animation starts from its beginning.
         return replay

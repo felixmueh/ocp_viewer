@@ -6,7 +6,7 @@ import math
 import pytest
 
 import ocp_viewer
-from ocp_viewer import Dim, Highlight, Joint, Label
+from ocp_viewer import Dim, Highlight, Hud, Joint, Label
 from ocp_viewer.annotations import encode_annotations
 
 build123d = pytest.importorskip("build123d")
@@ -212,3 +212,87 @@ def test_on_without_joints_takes_the_first_part_it_names(monkeypatch):
 def test_on_takes_a_name_or_a_pair_for_a_dimension(on):
     with pytest.raises(ValueError, match="on="):
         encode_annotations(dims=[Dim((0, 0, 0), (1, 0, 0), on=on)])
+
+
+# ==============================================================================
+# Live texts and the HUD
+# ==============================================================================
+
+
+def test_a_label_s_text_may_be_a_function_of_joints(monkeypatch):
+    shapes = _show_wrist(monkeypatch, labels=[Label((30, 0, 5), lambda pitch: f"{pitch:.0f}°", on="arm")])
+    (label,) = shapes["annotations"]["labels"]
+    assert label["text"] == "0°"  # as built
+    table = label["text_table"]
+    assert table["joints"] == ["pitch"] and table["axes"] == [[-90, 90, 257]]
+    assert table["values"][0] == "-90°" and table["values"][-1] == "90°"
+
+
+def test_a_live_text_names_joints_that_exist(monkeypatch):
+    with pytest.raises(ValueError, match="reads the joint 'roll', which is not one"):
+        _show_wrist(monkeypatch, labels=[Label((0, 0, 0), lambda roll: "x")])
+
+
+def test_a_live_text_needs_joints():
+    with pytest.raises(ValueError, match="show\\(joints=\\) is needed"):
+        encode_annotations(labels=[Label((0, 0, 0), lambda pitch: "x")])
+
+
+def test_a_text_hud_goes_to_its_corner():
+    out = encode_annotations(hud=Hud(text="line one\nline two", corner="bottom-left"))
+    assert out == {"hud": [{"corner": "bottom-left", "text": "line one\nline two"}]}
+
+
+def test_an_svg_hud_is_sent_with_its_size():
+    svg = '<svg xmlns="http://www.w3.org/2000/svg" width="200pt" height="100pt"/>'
+    (hud,) = encode_annotations(hud=[Hud(svg)])["hud"]
+    assert hud["src"].startswith("data:image/svg+xml;base64,")
+    # 200 pt is 266.7 screen pixels, under the cap; the height in proportion
+    assert hud["width"] == pytest.approx(266.67, abs=0.01) and hud["height"] == pytest.approx(133.33, abs=0.01)
+
+
+def test_a_large_picture_is_shown_at_most_360_pixels_wide():
+    svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 500"/>'
+    (hud,) = encode_annotations(hud=[Hud(svg)])["hud"]
+    assert hud["width"] == 360 and hud["height"] == 180
+
+
+def test_a_png_hud_reads_its_size(tmp_path):
+    import struct
+    import zlib
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 40, 20, 8, 2, 0, 0, 0))
+    path = tmp_path / "plot.png"
+    path.write_bytes(png)
+    (hud,) = encode_annotations(hud=[Hud(path, width=80)])["hud"]
+    assert hud["src"].startswith("data:image/png;base64,") and hud["height"] == 40
+
+
+def test_a_plot_s_cursor_follows_a_joint(monkeypatch):
+    matplotlib = pytest.importorskip("matplotlib")
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    figure, axes = plt.subplots(figsize=(4, 2))
+    axes.plot([-90, 90], [0, 10])
+    axes.set_xlim(-90, 90)
+    axes.set_ylim(0, 10)
+    shapes = _show_wrist(monkeypatch, hud=Hud(figure, cursor=("pitch", lambda pitch: (pitch + 90) / 18)))
+    plt.close(figure)
+    (hud,) = shapes["annotations"]["hud"]
+    cursor = hud["cursor"]
+    box = axes.get_position()
+    assert cursor["joint"] == "pitch" and cursor["range"] == [-90, 90]
+    assert cursor["x"] == pytest.approx([box.x0, box.x1])
+    # the dot at the curve's bottom at -90 and its top at 90, as fractions from the picture's top
+    assert cursor["dot"]["values"][0] == pytest.approx(1 - box.y0, abs=1e-6)
+    assert cursor["dot"]["values"][-1] == pytest.approx(1 - box.y1, abs=1e-6)
+
+
+def test_a_hud_points_at_a_part(monkeypatch):
+    shapes = _show_wrist(monkeypatch, hud=Hud(text="the arm", at=(30, 0, 7), on="arm"))
+    (hud,) = shapes["annotations"]["hud"]
+    assert hud["at"] == [30.0, 0.0, 7.0] and hud["group"] == "/Group/arm"

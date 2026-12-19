@@ -486,6 +486,9 @@ export function createJointsPanel({ element, send, getViewer }) {
         for (const joint of leaders()) held[joint.name] = values[joint.name];
         const viewer = getViewer();
         if (typeof viewer?.setGroupPoses === "function") viewer.setGroupPoses(placementOf(mechanism, values));
+        // Annotations that change with a joint (a label's text, a plot's
+        // cursor) read every joint's value, followers' too.
+        viewer?.setAnnotationValues?.(values);
         showGizmos();
         ghost(!asBuilt());
         scheduleCheck();

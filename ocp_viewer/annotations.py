@@ -48,9 +48,14 @@ from typing import Any
 from ocp_viewer_core.comms import is_pytest
 from ocp_viewer_core.show import Viewer
 
-from ocp_viewer.mechanism import check_mechanism, leaves_named, resolve_mechanism
+from ocp_viewer.mechanism import (
+    TABLE_SAMPLES,
+    check_mechanism,
+    leaves_named,
+    resolve_mechanism,
+)
 
-__all__ = ["Dim", "Highlight", "Label", "encode_annotations"]
+__all__ = ["Dim", "Highlight", "Hud", "Label", "encode_annotations"]
 
 # The sides a label's plate may be asked to go to (`Label(side=)`), as the page names them
 SIDES = ("auto", "up", "up-right", "right", "down-right", "down", "down-left", "left", "up-left")
@@ -95,10 +100,16 @@ class Label:
 
     `on` is the part the label rides on, by name or glob as a joint's `parts`
     names it: `at` and a model-point leader then move with the part.
+
+    `text` may be a function of joints, which the label then shows live as a
+    slider moves: `text=lambda pitch: f"{force(pitch):.0f} N"`. Its parameters
+    name the joints; `(("pitch 2",), function)` names them for a joint whose
+    name is no Python name. It runs in Python over the joints' limits, as a
+    follower's function does, and the page reads the nearest sample.
     """
 
     at: Any
-    text: str
+    text: Any
     color: Any = None
     leader: Any = None
     on: str | None = None
@@ -121,6 +132,36 @@ class Highlight:
     width: float | None = None
     opacity: float | None = None
     on: str | None = None
+
+
+@dataclass
+class Hud:
+    """A picture or a text pinned to the view, not to the model: a plot, a sketch, a legend, a longer note.
+
+    - `image`: a matplotlib Figure, SVG text or bytes, PNG bytes, or the path
+      of an .svg or .png file. Or `text`: lines split at "\n", on a plate.
+    - `corner`: "top-left", "top-right" (default), "bottom-left" or
+      "bottom-right"; several in one corner stack.
+    - `width`: in screen pixels (default: the picture's own, at most 360).
+    - `at`: a model point the picture points at with a line; `on` the part
+      that point rides on, as for `Label`.
+    - `cursor`: on a matplotlib plot over a joint, a line at the joint's value
+      that follows its slider: `cursor="pitch"`, or `("pitch", function)` for
+      a dot on the curve too, `function(pitch)` its height in the plot's units.
+      The plot's first axes, with linear scales, is the one read.
+    """
+
+    image: Any = None
+    text: str | None = None
+    corner: str = "top-right"
+    width: float | None = None
+    at: Any = None
+    on: str | None = None
+    cursor: Any = None
+
+
+CORNERS = ("top-left", "top-right", "bottom-left", "bottom-right")
+HUD_MAX_WIDTH = 360.0  # screen pixels, for a picture whose width is not given
 
 
 # ---------------------------------------------------------------- conversion
@@ -202,13 +243,79 @@ def _dim(d) -> dict:
     return out
 
 
-def _label(lb) -> dict:
+def _joints_of(spec, what) -> tuple[list[str], Any]:
+    """The joints a live function reads and the function: its parameters' names, or `(names, function)`."""
+    if callable(spec):
+        names = [
+            p.name
+            for p in inspect.signature(spec).parameters.values()
+            if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
+        ]
+        return names, spec
+    names, function = spec
+    return ([names] if isinstance(names, str) else list(names)), function
+
+
+def _is_live(value) -> bool:
+    return callable(value) or (
+        isinstance(value, tuple) and len(value) == 2 and callable(value[1]) and not isinstance(value[0], (int, float))
+    )
+
+
+def _table(spec, mechanism, what, numbers) -> tuple[dict, Any]:
+    """A live function of joints as a table over their limits (as a follower's), and its value as built.
+
+    `numbers`: the values are numbers, read between the samples; else texts,
+    read at the nearest one.
+    """
+    names, function = _joints_of(spec, what)
+    joints = {j["name"]: j for j in (mechanism or {}).get("joints", [])}
+    if not names:
+        raise ValueError(f"{what}: a live function needs joints as parameters, e.g. lambda pitch: ...")
+    if len(names) > max(TABLE_SAMPLES):
+        raise ValueError(f"{what}: a live function reads at most {max(TABLE_SAMPLES)} joints, not {len(names)}")
+    for name in names:
+        if name not in joints:
+            known = ", ".join(joints) or "none: show(joints=) is needed"
+            raise ValueError(f"{what}: a live function reads the joint {name!r}, which is not one (joints: {known})")
+    leaders = [joints[name] for name in names]
+
+    def value_at(*values):
+        try:
+            value = function(*values)
+        except Exception as error:
+            given = ", ".join(f"{n}={v:g}" for n, v in zip(names, values))
+            raise ValueError(f"{what}: its function failed at {given}: {error!r}") from error
+        if numbers:
+            return round(float(value), 6)
+        return str(value)
+
+    samples = TABLE_SAMPLES[len(names)]
+    axes = [[lo, hi, 1 if lo == hi else samples] for lo, hi in (j["limits"] for j in leaders)]
+    grids = [[lo + (hi - lo) * i / max(n - 1, 1) for i in range(n)] for lo, hi, n in axes]
+    import itertools
+
+    table = {
+        "joints": names,
+        "axes": axes,
+        "values": [value_at(*point) for point in itertools.product(*grids)],
+    }
+    return table, value_at(*(j["at"] for j in leaders))
+
+
+def _label(lb, mechanism=None) -> dict:
     if not isinstance(lb, Label):
         if isinstance(lb, dict):
             lb = Label(**lb)
         else:
             lb = Label(*lb)
+    text_table = None
+    if _is_live(lb.text):
+        text_table, text = _table(lb.text, mechanism, "Label with a live text", numbers=False)
+        lb = Label(lb.at, text, lb.color, lb.leader, lb.on, lb.side, lb.distance)
     out: dict[str, Any] = {"at": _point(lb.at), "text": str(lb.text)}
+    if text_table is not None:
+        out["text_table"] = text_table
     if lb.color is not None:
         out["color"] = _color(lb.color)
     where = f"Label {lb.text!r}"
@@ -383,15 +490,146 @@ def _highlight(h) -> tuple[list[dict], list[dict]]:
     return edge_entries, face_entries
 
 
+# ---------------------------------------------------------------- the HUD
+
+
+def _svg_length(value: str | None) -> float | None:
+    """An SVG width or height in screen pixels (CSS: 96 px per inch); None for a percentage or none."""
+    import re
+
+    if value is None:
+        return None
+    match = re.fullmatch(r"\s*([0-9.]+)\s*(px|pt|mm|cm|in)?\s*", value)
+    if match is None:
+        return None
+    number, unit = float(match.group(1)), match.group(2) or "px"
+    return number * {"px": 1, "pt": 96 / 72, "mm": 96 / 25.4, "cm": 96 / 2.54, "in": 96}[unit]
+
+
+def _svg_size(svg: bytes) -> tuple[float, float]:
+    import re
+    import xml.etree.ElementTree as ET
+
+    root = ET.fromstring(svg)
+    width, height = _svg_length(root.get("width")), _svg_length(root.get("height"))
+    box = root.get("viewBox")
+    if (width is None or height is None) and box:
+        _x, _y, w, h = (float(v) for v in re.split(r"[\s,]+", box.strip()))
+        if width is None and height is None:
+            width, height = w, h
+        elif width is None:
+            width = height * w / h
+        else:
+            height = width * h / w
+    if width is None or height is None:
+        raise ValueError("Hud: an SVG needs a width and height or a viewBox")
+    return width, height
+
+
+def _image(image) -> tuple[str, float, float]:
+    """A HUD picture as a data URL, with its own size in screen pixels."""
+    import base64
+    import io
+    import struct
+    from pathlib import Path
+
+    if hasattr(image, "savefig"):  # a matplotlib Figure
+        buffer = io.BytesIO()
+        image.savefig(buffer, format="svg")
+        image = buffer.getvalue()
+    elif isinstance(image, Path) or (isinstance(image, str) and not image.lstrip().startswith("<")):
+        image = Path(image).read_bytes()
+    elif isinstance(image, str):
+        image = image.encode()
+    if not isinstance(image, (bytes, bytearray)):
+        raise TypeError(f"Hud: image is a matplotlib Figure, SVG, PNG bytes or a file's path, not {image!r}")
+    data = bytes(image)
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        width, height = struct.unpack(">II", data[16:24])
+        mime = "image/png"
+    else:
+        width, height = _svg_size(data)
+        mime = "image/svg+xml"
+    return f"data:{mime};base64,{base64.b64encode(data).decode()}", float(width), float(height)
+
+
+def _cursor(cursor, figure, mechanism) -> dict:
+    """A HUD cursor from `cursor="pitch"` or `("pitch", function)` on a matplotlib figure's first axes."""
+    what = "Hud cursor"
+    if not hasattr(figure, "axes") or not getattr(figure, "axes", None):
+        raise ValueError(f"{what}: a cursor needs a matplotlib Figure with a plot as the image")
+    axes = figure.axes[0]
+    if axes.get_xscale() != "linear" or axes.get_yscale() != "linear":
+        raise ValueError(f"{what}: the plot's scales must be linear")
+    joint, curve = (cursor, None) if isinstance(cursor, str) else cursor
+    joints = {j["name"] for j in (mechanism or {}).get("joints", [])}
+    if joint not in joints:
+        raise ValueError(f"{what}: {joint!r} is no joint (joints: {', '.join(sorted(joints)) or 'none'})")
+    box = axes.get_position()  # figure fractions, y up
+    lo, hi = (float(v) for v in axes.get_xlim())
+    out: dict[str, Any] = {
+        "joint": joint,
+        "x": [float(box.x0), float(box.x1)],
+        "range": [lo, hi],
+        "y": [1 - float(box.y1), 1 - float(box.y0)],
+    }
+    if curve is not None:
+        y_lo, y_hi = (float(v) for v in axes.get_ylim())
+
+        def height(value):
+            # the curve's height as a fraction of the picture, from its top
+            return 1 - (box.y0 + (float(curve(value)) - y_lo) / (y_hi - y_lo) * box.height)
+
+        out["dot"], _ = _table(((joint,), height), mechanism, what, numbers=True)
+    return out
+
+
+def _hud(h, mechanism=None) -> dict:
+    if not isinstance(h, Hud):
+        h = Hud(**h) if isinstance(h, dict) else Hud(h)
+    if (h.image is None) == (h.text is None):
+        raise ValueError("Hud: give an image or a text, one of them")
+    if h.corner not in CORNERS:
+        raise ValueError(f"Hud: corner= is one of {', '.join(CORNERS)}, not {h.corner!r}")
+    out: dict[str, Any] = {"corner": h.corner}
+    if h.text is not None:
+        out["text"] = str(h.text)
+        if h.width is not None:
+            out["width"] = float(h.width)
+    else:
+        out["src"], width, height = _image(h.image)
+        shown = float(h.width) if h.width is not None else min(width, HUD_MAX_WIDTH)
+        # Both sizes, so the page keeps the room while the picture loads.
+        out["width"], out["height"] = shown, shown * height / width
+        if h.cursor is not None:
+            out["cursor"] = _cursor(h.cursor, h.image, mechanism)
+    if h.cursor is not None and h.text is not None:
+        raise ValueError("Hud: a cursor needs a plot as the image")
+    if h.at is not None:
+        out["at"] = _point(h.at)
+    on = _on(h.on, "Hud")
+    if on is not None:
+        if h.at is None:
+            raise ValueError("Hud: on= moves the point `at` with a part, and needs at=")
+        out[ON] = on
+    return out
+
+
 def encode_annotations(
-    dims=None, labels=None, highlight=None, caption=None, scale_bar=None, text_scale=None
+    dims=None, labels=None, highlight=None, caption=None, scale_bar=None, text_scale=None, hud=None, mechanism=None
 ) -> dict | None:
-    """The `annotations` entry of a model, or None when there is nothing to draw."""
+    """The `annotations` entry of a model, or None when there is nothing to draw.
+
+    `mechanism`: the checked joints (check_mechanism), whose limits live
+    functions (a label's text, a HUD cursor) are tabulated over.
+    """
     out: dict[str, Any] = {}
     if dims:
         out["dims"] = [_dim(d) for d in _entries(dims, Dim)]
     if labels:
-        out["labels"] = [_label(lb) for lb in _entries(labels, Label)]
+        out["labels"] = [_label(lb, mechanism) for lb in _entries(labels, Label)]
+    if hud:
+        out["hud"] = [_hud(h, mechanism) for h in (hud if isinstance(hud, (list, tuple)) else [hud])]
     if highlight is not None:
         edges, faces = [], []
         for h in _entries(highlight, Highlight):
@@ -437,7 +675,7 @@ def resolve_attachments(shapes: dict, annotations: dict, mechanism: dict | None 
         return found[0]
 
     out = dict(annotations)
-    for key, what in (("labels", "label"), ("edges", "highlight"), ("faces", "highlight")):
+    for key, what in (("labels", "label"), ("edges", "highlight"), ("faces", "highlight"), ("hud", "hud")):
         entries = []
         for entry in annotations.get(key) or []:
             entry = dict(entry)
@@ -488,7 +726,7 @@ def _is_point(p) -> bool:
 
 # ------------------------------------------------------------- the show hook
 
-ANNOTATION_KEYWORDS = ("dims", "labels", "highlight", "caption", "scale_bar", "text_scale")
+ANNOTATION_KEYWORDS = ("dims", "labels", "highlight", "caption", "scale_bar", "text_scale", "hud")
 
 _ANNOTATION_DOC = """
 Annotations (ocp_viewer), drawn over the model and carried by screenshots:
@@ -498,13 +736,17 @@ Annotations (ocp_viewer), drawn over the model and carried by screenshots:
                 distance)]: the viewer places the plate beside the model, with a line to
                 the point; side="left", "up-right", ... where it would rather go, distance
                 a factor on the line's length; leader=(dx, dy) pixels (dy up) or a point
-                places it by hand, leader=False on the point
+                places it by hand, leader=False on the point. text may be a function of
+                joints, shown live: lambda pitch: f"{pitch:.0f}°"
     highlight:  Edges, faces or shapes drawn thick and coloured: [edge, (face, "red"),
                 Highlight(obj, color, width, opacity, on)]
     on=:        (Dim, Label, Highlight) The part the annotation rides on when it moves
                 (joints, explode), by name or glob as Joint's parts; a Dim takes one for
                 both ends or a pair (on_a, on_b), None for a fixed end, and then measures
                 its length where the ends are drawn. Points are given as built.
+    hud:        Pictures and texts pinned to the view, not the model: [Hud(image or text=,
+                corner, width, at, on, cursor)]; image a matplotlib Figure, SVG or PNG;
+                cursor="pitch" marks the joint's value on a plot as its slider moves
     caption:    A text in the top left corner
     scale_bar:  Draw a scale bar in the bottom left corner (default False)
     text_scale: Factor on the size of all annotation texts (default 1.0)
@@ -667,6 +909,7 @@ def with_annotations(viewer):
         caption=None,
         scale_bar=None,
         text_scale=None,
+        hud=None,
         scene=None,
         project=None,
         new_version=False,
@@ -694,7 +937,7 @@ def with_annotations(viewer):
         if mechanism is not None and isinstance(pose, str):
             _check_saved_pose(mechanism, project, scene, kwargs.get("port"))
         viewer._annotations = encode_annotations(
-            dims, labels, highlight, caption, scale_bar, text_scale
+            dims, labels, highlight, caption, scale_bar, text_scale, hud, mechanism
         )
         viewer._scene = scene
         viewer._project = project

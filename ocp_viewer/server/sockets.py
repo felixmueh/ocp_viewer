@@ -317,6 +317,14 @@ def _command(viewer, ws, payload):
         viewer.log("Received poses command")
         ws.send(orjson.dumps(_poses(viewer, cmd.get("project"), cmd.get("scene"))))
 
+    elif isinstance(cmd, dict) and cmd.get("type") == "annotations":
+        viewer.log("Received annotations command")
+        ws.send(orjson.dumps(_annotate(viewer, cmd)))
+
+    elif isinstance(cmd, dict) and cmd.get("type") == "mechanism":
+        viewer.log("Received mechanism command")
+        ws.send(orjson.dumps(_mechanism_of(viewer, cmd.get("project"), cmd.get("scene"))))
+
     elif isinstance(cmd, dict) and cmd.get("type") == "set_relative_time":
         viewer.log("Received set_relative_time command")
         _to_browser(viewer, payload)
@@ -360,6 +368,63 @@ def _poses(viewer, project, scene):
             "poses": poses,
             "current": tab.current_pose if tab is not None else None,
         }
+
+
+def _named_tab(viewer, project, scene):
+    """The open tab `scene` of `project` (`DEFAULT` for no scene), or None; under the scene lock."""
+    return viewer.tabs.get(tab_id(project, scene or DEFAULT))
+
+
+def _shown_model(viewer, project, scene, command):
+    """(tab, its newest version's model decoded) for an agent's question about a tab, or (None, the error answer)."""
+    tab = _named_tab(viewer, project, scene)
+    where = f"{scene or DEFAULT!r} in the project {project!r}" if project else repr(scene or DEFAULT)
+    if tab is None:
+        return None, {"command": command, "ok": False, "error": f"the viewer has no tab {where}"}
+    model = tab.versions[-1].scene.model()
+    if model is None:
+        return None, {"command": command, "ok": False, "error": f"the tab {where} shows no model"}
+    return tab, model
+
+
+def _mechanism_of(viewer, project, scene):
+    """The joints of the model in a tab's newest version, for `ocp_viewer.annotate`'s live functions."""
+    with viewer.scene_lock:
+        tab, model = _shown_model(viewer, project, scene, "mechanism")
+        if tab is None:
+            return model
+        return {"command": "mechanism", "ok": True, "mechanism": model["data"]["shapes"].get("mechanism")}
+
+
+def _annotate(viewer, cmd):
+    """Put an agent's annotations in place of those of a tab's newest version, leaving its model (`ocp_viewer.annotate`).
+
+    The `on=` globs are resolved here, against the model the tab holds,
+    which the agent did not send again. Kept after the model (`Scene`), so a
+    page that comes later or steps back to the version gets them too, and
+    relayed when the page shows that version now. A new model in the tab
+    brings its own annotations and drops these.
+    """
+    # The client's module, which a server that is never told this need not load.
+    from ..annotations import resolve_attachments
+
+    with viewer.scene_lock:
+        tab, model = _shown_model(viewer, cmd.get("project"), cmd.get("scene"), "annotations")
+        if tab is None:
+            return model
+        shapes = model["data"]["shapes"]
+        try:
+            annotations = resolve_attachments(shapes, cmd.get("annotations") or {}, shapes.get("mechanism"))
+        except ValueError as error:
+            return {"command": "annotations", "ok": False, "error": str(error)}
+        message = ascii_json(orjson.dumps({"type": "annotations", "annotations": annotations}).decode("utf-8"))
+        version = tab.versions[-1]
+        version.scene.take_data(message, {"type": "annotations"})
+        on_screen = viewer.compare.mode is None and viewer.tabs.active == tab.name and tab.newest()
+        if on_screen:
+            _to_browser(viewer, message, warn=False)
+        viewer.store.save()
+    return {"command": "annotations", "ok": True, "relayed": bool(on_screen)}
 
 
 def _register(viewer, ws, payload="{}"):

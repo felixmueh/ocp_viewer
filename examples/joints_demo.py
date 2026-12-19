@@ -9,7 +9,9 @@ of its own), a shade that slides along the top of the lamp (`shade`, a
 prismatic joint, a child of `yaw`), and a cable from the base to the arm that is right only as built
 (`pose_dependent`). Labels on the arm and the lamp, and the gap between the
 lamp and the base plate, ride on their parts (`on=`): the gap is measured
-where the lamp is drawn, so it closes as the arm comes down. The agent's limit for lowering the arm is too generous on
+where the lamp is drawn, so it closes as the arm comes down. The arm's label
+shows its angle, and a plot in the corner (with matplotlib installed) shows
+the lamp's height over the pitch, its cursor on the slider's value. The agent's limit for lowering the arm is too generous on
 purpose: past about 40 degrees the lamp runs into the base plate, which the
 collisions toggle shows and lists.
 
@@ -25,11 +27,12 @@ gimbal again with the head that was picked.
 """
 
 import argparse
+import math
 import time
 
 from build123d import Box, Compound, Cylinder, Pos, Rot
 
-from ocp_viewer import Choice, Dim, Joint, Label, Pose, current_pose, show
+from ocp_viewer import Choice, Dim, Hud, Joint, Label, Pose, current_pose, show
 
 PROJECT, SCENE = "joints-demo", "gimbal"
 HEAD_LENGTHS = {"short": 40, "long": 48}
@@ -117,10 +120,44 @@ JOINTS = [
 # The lamp's underside and the base plate's top below it.
 LAMP_UNDERSIDE, PLATE_TOP = (67, 0, 57.5), (67, 0, 10)
 LABELS = [
-    Label((30, 0, 94), "pitch arm", on="pitch arm"),
+    Label((30, 0, 94), lambda pitch: f"pitch arm, {pitch:.0f}°", on="pitch arm"),
     Label((87, 0, 63.5), "lamp", on="head"),
 ]
 DIMS = [Dim(LAMP_UNDERSIDE, PLATE_TOP, on=("head", None))]
+
+
+def lamp_height(pitch):
+    """The lamp's underside above the base plate (mm), turned by `pitch` about the pitch axis (y through z = 90)."""
+    x, z = LAMP_UNDERSIDE[0], LAMP_UNDERSIDE[2] - 90
+    turn = math.radians(pitch)
+    return -x * math.sin(turn) + z * math.cos(turn) + 90 - PLATE_TOP[2]
+
+
+def height_plot():
+    """The lamp's height over the pitch, for the HUD; None without matplotlib."""
+    try:
+        import matplotlib
+
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except ImportError:
+        return None
+    figure, axes = plt.subplots(figsize=(3.2, 2.0))
+    pitches = [-60 + i for i in range(121)]
+    axes.plot(pitches, [lamp_height(p) for p in pitches], color="#3f7fd0")
+    axes.set_xlim(-60, 60)
+    axes.set_ylim(0, None)
+    axes.set_title("lamp above the plate (mm)", fontsize=10)
+    axes.set_xlabel("pitch (°)")
+    axes.grid(alpha=0.3)
+    figure.tight_layout()
+    plt.close(figure)
+    return figure
+
+
+def hud():
+    figure = height_plot()
+    return [] if figure is None else [Hud(figure, corner="top-left", cursor=("pitch", lamp_height))]
 
 POSES = [
     Pose("reach", pitch=35, yaw=45, note="reading position"),
@@ -147,6 +184,7 @@ def show_gimbal(head, port, pose=None, version=None):
         choices=choices(head),
         labels=LABELS,
         dims=DIMS,
+        hud=hud(),
         project=PROJECT,
         scene=SCENE,
         new_version=version or False,

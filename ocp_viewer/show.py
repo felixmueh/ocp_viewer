@@ -26,6 +26,7 @@ The same file, the same names and the same reasoning as ocp_vscode's show.py.
 
 from pathlib import Path
 
+import orjson
 from ocp_viewer_core.comms import MessageType
 from ocp_viewer_core.show import ignore_camera_warnings, none_filter
 
@@ -35,6 +36,7 @@ from ocp_viewer.config import config
 
 __all__ = [
     "Animation",
+    "annotate",
     "current_pose",
     "get_colormap",
     "get_last_paths",
@@ -166,6 +168,78 @@ def current_pose(project=None, scene=None, port=None):
             "restart it"
         )
     return answer["current"]
+
+
+def annotate(
+    project=None,
+    scene=None,
+    *,
+    dims=None,
+    labels=None,
+    highlight=None,
+    caption=None,
+    scale_bar=None,
+    text_scale=None,
+    hud=None,
+    port=None,
+):
+    """Replace the annotations of a viewer tab, leaving its model: `show()`'s annotation keywords, nothing else.
+
+    For a script that explains the pose Felix left a tab in (`current_pose`)
+    with what a table over the joints cannot hold, without sending the model
+    again: the tab keeps its model, camera and pose, and the page redraws the
+    annotations alone. The tab is `scene` in `project`, as `show(scene=,
+    project=)` names it (the tab "show" without a scene); its newest version
+    gets the annotations, which replace those it was shown with until the next
+    model. `on=` names the tab's parts as in `show()`, and a live function
+    reads its joints. Raises RuntimeError when no viewer answers, or with the
+    viewer's reason (no such tab, a glob that names no part); ValueError for a
+    mistake found before asking.
+    """
+    from ocp_viewer.annotations import encode_annotations
+
+    def ask(request):
+        answer = _ask_with_timeout(request, port)
+        if not isinstance(answer, dict) or answer.get("command") != request["type"]:
+            raise RuntimeError(
+                f"No viewer that takes annotations answered on port {port or comms.port}: "
+                "is it older than this ocp_viewer? restart it"
+            )
+        if not answer.get("ok"):
+            raise RuntimeError(answer.get("error") or "The viewer refused the annotations")
+        return answer
+
+    live = any(callable(getattr(lb, "text", None)) or isinstance(getattr(lb, "text", None), tuple) for lb in labels or [])
+    live = live or any(getattr(h, "cursor", None) is not None for h in (hud if isinstance(hud, (list, tuple)) else [hud]))
+    # Live functions are tabulated over the tab's joints, which only the viewer holds now.
+    mechanism = ask({"type": "mechanism", "project": project, "scene": scene})["mechanism"] if live else None
+    annotations = encode_annotations(dims, labels, highlight, caption, scale_bar, text_scale, hud, mechanism)
+    ask({"type": "annotations", "project": project, "scene": scene, "annotations": annotations or {}})
+
+
+# How long an agent's command waits for the viewer's answer (`_ask_with_timeout`).
+ANSWER_TIMEOUT_S = 10
+
+
+def _ask_with_timeout(request, port=None):
+    """A command's answer, or None when none comes within ANSWER_TIMEOUT_S (or no viewer listens).
+
+    The core's `_send` waits for ever, and a viewer from before a command
+    ignores it without answering: an agent's script must not hang on that.
+    """
+    from websockets.sync.client import connect
+
+    body = b"C:" + orjson.dumps(request)
+    try:
+        with connect(f"{comms.url}:{port or comms.port}", close_timeout=0.05, max_size=None) as ws:
+            ws.send(body)
+            return orjson.loads(ws.recv(timeout=ANSWER_TIMEOUT_S))
+    except (OSError, TimeoutError, ValueError):
+        return None
+    except Exception as error:  # websockets' closed-connection errors
+        if type(error).__module__.startswith("websockets"):
+            return None
+        raise
 
 
 # The core's Animation, bound like the show family: `Animation()` constructs

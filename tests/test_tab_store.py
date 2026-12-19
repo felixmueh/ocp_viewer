@@ -131,6 +131,27 @@ def test_each_tab_s_camera_config_and_animation_come_back_too(standalone):
         assert orjson.loads(page.recv(timeout=5)) == {"type": "animation", "data": {"tracks": ["spin"]}}
 
 
+def test_annotations_an_agent_put_in_place_come_back_after_the_model(standalone):
+    first = standalone()
+    with first.browser() as page:
+        show(first, "A", scene="main", project="lamp")
+        page.recv(timeout=5)
+        answer = first.python(
+            "C", {"type": "annotations", "project": "lamp", "scene": "main", "annotations": {"caption": "why"}}, reply=True
+        )
+        assert answer == {"command": "annotations", "ok": True, "relayed": True}
+        assert orjson.loads(page.recv(timeout=5)) == {"type": "annotations", "annotations": {"caption": "why"}}
+
+    second = first.restart()
+    with second.browser() as page:
+        assert part_name(orjson.loads(page.recv(timeout=5))) == "A"
+        assert orjson.loads(page.recv(timeout=5)) == {"type": "annotations", "annotations": {"caption": "why"}}
+        show(second, "A2", scene="main", project="lamp")
+        assert part_name(orjson.loads(page.recv(timeout=5))) == "A2"
+        nothing_arrives(page)
+    assert second.viewer.tabs.get(LAMP_MAIN).version.scene.annotations is None, "a new model brings its own"
+
+
 def test_a_closed_tab_leaves_memory_and_stays_on_disk(standalone):
     first = standalone()
     show(first, "A", "a", scene="main", project="lamp")
@@ -291,3 +312,27 @@ def test_each_message_is_written_once_however_often_the_tabs_are_saved(standalon
     messages = [name for name in written if name != "index.json"]
     assert len(messages) == len(set(messages)) == 4
     assert written.count("index.json") >= 3
+
+
+def test_annotate_says_so_when_the_viewer_does_not_answer(monkeypatch):
+    """A viewer from before `annotations` ignores the command: the script is told, not left waiting."""
+    from websockets.sync.server import serve
+
+    import importlib
+
+    import ocp_viewer
+
+    show_module = importlib.import_module("ocp_viewer.show")  # the package's `show` is the function
+
+    def silent(ws):
+        for _message in ws:
+            pass
+
+    monkeypatch.setattr(show_module, "ANSWER_TIMEOUT_S", 0.3)
+    with serve(silent, "127.0.0.1", 0) as server:
+        port = server.socket.getsockname()[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        started = time.monotonic()
+        with pytest.raises(RuntimeError, match="older than this ocp_viewer"):
+            ocp_viewer.annotate(project="lamp", scene="main", caption="why", port=port)
+        assert time.monotonic() - started < 5

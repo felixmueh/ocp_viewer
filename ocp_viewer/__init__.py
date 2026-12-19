@@ -51,7 +51,7 @@ from ocp_viewer_core.selectors import (
 from ocp_viewer_core.tessellator import ImageFace
 
 from ._version import __version__
-from .annotations import Dim, Highlight, Label
+from .annotations import Dim, Highlight, Hud, Label
 from .comms import *
 from .config import *
 from .mechanism import Choice, Joint, Pose
@@ -71,6 +71,7 @@ __all__ = [
     "Dim",
     "GoldenRatioColormap",
     "Highlight",
+    "Hud",
     "ImageFace",
     "Joint",
     "Label",
@@ -85,6 +86,7 @@ __all__ = [
     "StudioTextureMapping",
     "StudioToneMapping",
     "UiTab",
+    "annotate",
     "combined_config",
     "comms",
     "current_pose",

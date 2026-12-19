@@ -352,6 +352,12 @@ limitations under the License.
                         joints.whenSettled(() => page.handleMessage(message));
                         return;
                     }
+                    // An agent's annotations in place of the model's own
+                    // (ocp_viewer.annotate): the model stays as it is.
+                    if (message.type === "annotations") {
+                        pageViewer?.setAnnotations?.(message.annotations);
+                        return;
+                    }
                     const draw = () => {
                         page.handleMessage(message);
                         if (message.type === "data") joints.modelArrived(message.data?.shapes, { replay });
