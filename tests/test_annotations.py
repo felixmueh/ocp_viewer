@@ -6,7 +6,7 @@ import math
 import pytest
 
 import ocp_viewer
-from ocp_viewer import Dim, Highlight, Label
+from ocp_viewer import Dim, Highlight, Joint, Label
 from ocp_viewer.annotations import encode_annotations
 
 build123d = pytest.importorskip("build123d")
@@ -53,7 +53,34 @@ def test_label_leaders():
         ]
     )
     leaders = [lb.get("leader") for lb in out["labels"]]
-    assert leaders == [None, [40.0, 40.0], [10.0, -5.0], [1.0, 2.0, 3.0]]
+    assert leaders == [None, None, [10.0, -5.0], [1.0, 2.0, 3.0]]
+    # the page places the first two itself; a leader by hand is placed by hand
+    assert [lb.get("place") for lb in out["labels"]] == ["auto", "auto", None, None]
+
+
+def test_a_label_says_where_its_plate_would_rather_go():
+    out = encode_annotations(
+        labels=[
+            Label((0, 0, 0), "side", side="up-left", distance=2),
+            Label((0, 0, 0), "on its point", leader=False),
+        ]
+    )
+    side, on_point = out["labels"]
+    assert side == {"at": [0.0, 0.0, 0.0], "text": "side", "place": "up-left", "distance": 2.0}
+    assert on_point == {"at": [0.0, 0.0, 0.0], "text": "on its point"}
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"side": "north"}, "side= is one of"),
+        ({"side": "left", "leader": (10, 0)}, "give one"),
+        ({"distance": 0}, "distance= is a factor"),
+    ],
+)
+def test_a_label_s_placing_is_checked(kwargs, message):
+    with pytest.raises(ValueError, match=message):
+        encode_annotations(labels=[Label((0, 0, 0), "x", **kwargs)])
 
 
 def test_highlighted_edge_is_sent_as_segments_on_the_curve():
@@ -101,3 +128,87 @@ def test_show_signature_lists_the_annotation_keywords():
 def test_a_single_dimension_as_a_list_of_two_points():
     out = encode_annotations(dims=[(0, 0, 0), (2, 0, 0)])
     assert [d["text"] for d in out["dims"]] == ["2.00"]
+
+
+# ==============================================================================
+# Annotations on moving parts: on=
+# ==============================================================================
+
+
+def _wrist_parts():
+    return [
+        build123d.Box(10, 10, 2),
+        build123d.Pos(30, 0, 5) * build123d.Box(4, 4, 4),
+        build123d.Pos(48, 0, 5) * build123d.Box(2, 2, 2),
+    ]
+
+
+def _show_wrist(monkeypatch, **kwargs):
+    """The shapes tree of a base, an arm on a joint and a head on the arm, shown with `kwargs`."""
+    monkeypatch.setenv("OCP_VIEWER_PYTEST", "1")
+    joints = [
+        Joint("pitch", parts="arm", axis=(0, 1, 0), origin=(30, 0, 0), at=0, limits=(-90, 90)),
+        Joint("yaw", parent="pitch", parts="head", axis=(0, 0, 1), origin=(48, 0, 0), at=0, limits=(-60, 60)),
+    ]
+    (_instances, shapes, *_), _mapping = ocp_viewer.show(
+        *_wrist_parts(), names=["base", "arm", "head"], joints=joints, progress=None, **kwargs
+    )
+    return shapes
+
+
+def test_on_is_kept_for_the_tree_until_the_show():
+    out = encode_annotations(
+        labels=[Label((0, 0, 0), "arm", on="arm")],
+        dims=[Dim((0, 0, 0), (1, 0, 0), on=(None, "arm")), Dim((0, 0, 0), (1, 0, 0), "gap", on="arm")],
+    )
+    assert out["labels"][0]["_on"] == "arm"
+    measured, given = out["dims"]
+    # the length as built for a page that does not measure, and the flag for one that does
+    assert measured["_on"] == [None, "arm"] and measured["measured"] is True and measured["text"] == "1.00"
+    assert given["_on"] == ["arm", "arm"] and "measured" not in given
+
+
+def test_a_label_on_a_part_is_attached_to_its_leaf(monkeypatch):
+    shapes = _show_wrist(monkeypatch, labels=[Label((30, 0, 5), "arm", on="arm"), ((0, 0, 0), "base")])
+    attached, fixed = shapes["annotations"]["labels"]
+    assert attached == {"at": [30.0, 0.0, 5.0], "text": "arm", "place": "auto", "group": "/Group/arm"}
+    assert "group" not in fixed and "_on" not in fixed
+
+
+def test_a_dimension_s_ends_each_ride_on_their_own_part(monkeypatch):
+    shapes = _show_wrist(monkeypatch, dims=[Dim((30, 0, 7), (48, 0, 6), on=("arm", "head"))])
+    (dim,) = shapes["annotations"]["dims"]
+    assert dim["groups"] == ["/Group/arm", "/Group/head"]
+    assert dim["measured"] is True and "_on" not in dim
+
+
+def test_a_highlight_on_a_part_is_attached_with_its_edges_and_faces(monkeypatch):
+    face = _wrist_parts()[1].faces().sort_by(build123d.Axis.Z)[-1]
+    shapes = _show_wrist(monkeypatch, highlight=Highlight(face, "red", on="arm"))
+    annotations = shapes["annotations"]
+    assert [e["group"] for e in annotations["edges"]] == ["/Group/arm"]
+    assert [f["group"] for f in annotations["faces"]] == ["/Group/arm"]
+
+
+def test_on_naming_no_part_is_refused(monkeypatch):
+    with pytest.raises(ValueError, match=r"label 'arm': on='amr' names no part"):
+        _show_wrist(monkeypatch, labels=[Label((0, 0, 0), "arm", on="amr")])
+
+
+def test_on_naming_parts_that_move_apart_is_refused(monkeypatch):
+    with pytest.raises(ValueError, match=r"move apart: /Group/arm \(joint 'pitch'\), /Group/head \(joint 'yaw'\)"):
+        _show_wrist(monkeypatch, labels=[Label((0, 0, 0), "tip", on="[ah]*")])
+
+
+def test_on_without_joints_takes_the_first_part_it_names(monkeypatch):
+    monkeypatch.setenv("OCP_VIEWER_PYTEST", "1")
+    (_instances, shapes, *_), _mapping = ocp_viewer.show(
+        *_wrist_parts(), names=["base", "arm", "head"], labels=[Label((0, 0, 0), "x", on="[ah]*")], progress=None
+    )
+    assert shapes["annotations"]["labels"][0]["group"] == "/Group/arm"
+
+
+@pytest.mark.parametrize("on", [3, "", ("a", "b", "c")])
+def test_on_takes_a_name_or_a_pair_for_a_dimension(on):
+    with pytest.raises(ValueError, match="on="):
+        encode_annotations(dims=[Dim((0, 0, 0), (1, 0, 0), on=on)])

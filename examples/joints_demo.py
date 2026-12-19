@@ -7,7 +7,9 @@ under the arm's tip that turns on it (`yaw`, a child of `pitch`), an idler
 on the pillar geared to the arm at -2:1 (`idler`, a follower without a slider
 of its own), a shade that slides along the top of the lamp (`shade`, a
 prismatic joint, a child of `yaw`), and a cable from the base to the arm that is right only as built
-(`pose_dependent`). The agent's limit for lowering the arm is too generous on
+(`pose_dependent`). Labels on the arm and the lamp, and the gap between the
+lamp and the base plate, ride on their parts (`on=`): the gap is measured
+where the lamp is drawn, so it closes as the arm comes down. The agent's limit for lowering the arm is too generous on
 purpose: past about 40 degrees the lamp runs into the base plate, which the
 collisions toggle shows and lists.
 
@@ -27,7 +29,7 @@ import time
 
 from build123d import Box, Compound, Cylinder, Pos, Rot
 
-from ocp_viewer import Choice, Joint, Pose, current_pose, show
+from ocp_viewer import Choice, Dim, Joint, Label, Pose, current_pose, show
 
 PROJECT, SCENE = "joints-demo", "gimbal"
 HEAD_LENGTHS = {"short": 40, "long": 48}
@@ -111,6 +113,15 @@ JOINTS = [
     ),
 ]
 
+# Annotations that ride on the moving parts, given where the parts are as built.
+# The lamp's underside and the base plate's top below it.
+LAMP_UNDERSIDE, PLATE_TOP = (67, 0, 57.5), (67, 0, 10)
+LABELS = [
+    Label((30, 0, 94), "pitch arm", on="pitch arm"),
+    Label((87, 0, 63.5), "lamp", on="head"),
+]
+DIMS = [Dim(LAMP_UNDERSIDE, PLATE_TOP, on=("head", None))]
+
 POSES = [
     Pose("reach", pitch=35, yaw=45, note="reading position"),
     Pose("stowed", pitch=-55, yaw=0, note="arm up, out of the way"),
@@ -134,6 +145,8 @@ def show_gimbal(head, port, pose=None, version=None):
         pose=pose,
         pose_dependent=["cable"],
         choices=choices(head),
+        labels=LABELS,
+        dims=DIMS,
         project=PROJECT,
         scene=SCENE,
         new_version=version or False,

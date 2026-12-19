@@ -75,7 +75,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Any
 
-__all__ = ["Choice", "Joint", "Pose", "check_mechanism", "resolve_mechanism"]
+__all__ = ["Choice", "Joint", "Pose", "check_mechanism", "leaves_named", "resolve_mechanism"]
 
 REVOLUTE = "revolute"
 PRISMATIC = "prismatic"
@@ -534,6 +534,22 @@ def check_mechanism(joints, poses=None, pose=None, pose_dependent=None, choices=
 # ==============================================================================
 
 
+def leaves_named(shapes: dict, pattern: str, names_node) -> list[str]:
+    """The tree paths of the leaves of `shapes` that `pattern` names, or whose group it names, in tree order."""
+    found: list[str] = []
+
+    def walk(node, inherited):
+        for part in node.get("parts") or []:
+            named = inherited or names_node(part, pattern)
+            if "parts" in part:
+                walk(part, named)
+            elif named:
+                found.append(part["id"])
+
+    walk(shapes, False)
+    return found
+
+
 def resolve_mechanism(shapes: dict, mechanism: dict, names_node) -> dict:
     """`mechanism` with every glob replaced by the paths of the leaves of `shapes` it names.
 
@@ -543,24 +559,10 @@ def resolve_mechanism(shapes: dict, mechanism: dict, names_node) -> dict:
     raise.
     """
 
-    def leaves_named(pattern) -> list[str]:
-        found: list[str] = []
-
-        def walk(node, inherited):
-            for part in node.get("parts") or []:
-                named = inherited or names_node(part, pattern)
-                if "parts" in part:
-                    walk(part, named)
-                elif named:
-                    found.append(part["id"])
-
-        walk(shapes, False)
-        return found
-
     def resolve(patterns, what) -> list[str]:
         paths: dict[str, None] = {}  # ordered, without repeats
         for pattern in patterns:
-            found = leaves_named(pattern)
+            found = leaves_named(shapes, pattern, names_node)
             if not found:
                 raise ValueError(f"{what}: no part is named {pattern!r}")
             paths.update(dict.fromkeys(found))

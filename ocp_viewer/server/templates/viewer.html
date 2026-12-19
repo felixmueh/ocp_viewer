@@ -121,6 +121,9 @@ limitations under the License.
                     pageViewer = this;
                     this.setSplit(withDividerReport(split));
                     this.setCompareButton(compareButton);
+                    // Labels and dimension texts keep out from under the
+                    // Joints panel, which floats over the view.
+                    this.setAnnotationKeepOut?.(() => [document.getElementById("ocp_joints")].filter(Boolean));
                 }
 
                 // A new model ends the loop (its groups are gone): the next

@@ -15,7 +15,9 @@ The common case is one call:
 
 Entries can be plain tuples, as above, or `Dim`, `Label` and `Highlight` for
 the less common options: a text of one's own, a colour, an offset dimension
-line, a leader line.
+line, a leader line, and `on=`, the part an annotation rides on when the part
+moves (a joint, explode): `Label(at, "pitch arm", on="arm")`. Points are
+always given where the parts are as built.
 """
 
 #
@@ -46,12 +48,12 @@ from typing import Any
 from ocp_viewer_core.comms import is_pytest
 from ocp_viewer_core.show import Viewer
 
-from ocp_viewer.mechanism import check_mechanism, resolve_mechanism
+from ocp_viewer.mechanism import check_mechanism, leaves_named, resolve_mechanism
 
 __all__ = ["Dim", "Highlight", "Label", "encode_annotations"]
 
-# A leader of `Label(..., leader=True)`: the plate this many pixels right and up
-DEFAULT_LEADER = (40.0, 40.0)
+# The sides a label's plate may be asked to go to (`Label(side=)`), as the page names them
+SIDES = ("auto", "up", "up-right", "right", "down-right", "down", "down-left", "left", "up-left")
 
 
 @dataclass
@@ -60,6 +62,12 @@ class Dim:
 
     `text` replaces the measured length (`12.10`); `offset` moves the dimension
     line by a vector, with extension lines from the measured points.
+
+    `on` attaches the ends to parts that move: a part's name or glob for both
+    ends, or a pair `(on_a, on_b)` with None for an end that stays put. The
+    length is then measured where the ends are drawn, a gap that closes as a
+    joint turns (unless `text` is given). The offset turns with the ends when
+    both ride on one part.
     """
 
     a: Any
@@ -67,21 +75,35 @@ class Dim:
     text: str | None = None
     color: Any = None
     offset: Any = None
+    on: Any = None
 
 
 @dataclass
 class Label:
-    """A text on a plate at `at`.
+    """A text on a plate, with a line to the point `at`.
 
-    `leader` puts the plate away from `at` with a line to it: True for the
-    default offset, `(dx, dy)` for an offset in screen pixels (y up), or a
-    model point `(x, y, z)` for where the plate goes.
+    The viewer places the plate itself, for each frame: beside the model, not
+    on it, clear of other plates, leaders and dimensions, and inside the
+    picture. `side` says where it should rather go when it fits there: "up",
+    "up-right", "right", "down-right", "down", "down-left", "left",
+    "up-left" (default "auto": away from the model's centre). `distance` is a
+    factor on the leader's length (default 1).
+
+    `leader` places the plate by hand instead: `(dx, dy)` in screen pixels
+    (dx right, dy up), or a model point `(x, y, z)` for where the plate goes;
+    False puts the plate on `at`, without a line. True is the default.
+
+    `on` is the part the label rides on, by name or glob as a joint's `parts`
+    names it: `at` and a model-point leader then move with the part.
     """
 
     at: Any
     text: str
     color: Any = None
     leader: Any = None
+    on: str | None = None
+    side: str | None = None
+    distance: float | None = None
 
 
 @dataclass
@@ -90,13 +112,15 @@ class Highlight:
 
     `obj` is a build123d (or OCP) shape or a list of them: edges and wires
     become thick lines; faces become tinted faces with their edges; solids
-    their edges. `width` is the line width in pixels.
+    their edges. `width` is the line width in pixels. `on` is the part the
+    highlight rides on, as for `Label`.
     """
 
     obj: Any
     color: Any = None
     width: float | None = None
     opacity: float | None = None
+    on: str | None = None
 
 
 # ---------------------------------------------------------------- conversion
@@ -132,6 +156,29 @@ def _number(length: float) -> str:
     return f"{length:.2f}"
 
 
+# The key an encoded annotation keeps its `on=` glob under until the shapes tree
+# exists (`resolve_attachments`): a name of ours, never sent to the page.
+ON = "_on"
+
+
+def _on(value, what) -> str | None:
+    """A part's name or glob for `on=`, checked."""
+    if value is not None and not (isinstance(value, str) and value):
+        raise ValueError(f"{what}: on= names a part by a name or glob, not {value!r}")
+    return value
+
+
+def _dim_on(value) -> list[str | None] | None:
+    """The globs of a dimension's two ends, from one for both or a pair; None for none."""
+    if value is None or isinstance(value, str):
+        on = _on(value, "Dim")
+        return None if on is None else [on, on]
+    if isinstance(value, (list, tuple)) and len(value) == 2:
+        ends = [_on(end, "Dim") for end in value]
+        return None if ends == [None, None] else ends
+    raise ValueError(f"Dim: on= is a part's name or glob, or a pair of them (None for a fixed end), not {value!r}")
+
+
 def _dim(d) -> dict:
     if not isinstance(d, Dim):
         if isinstance(d, dict):
@@ -145,6 +192,13 @@ def _dim(d) -> dict:
         out["color"] = _color(d.color)
     if d.offset is not None:
         out["offset"] = _point(d.offset)
+    on = _dim_on(d.on)
+    if on is not None:
+        out[ON] = on
+        if d.text is None:
+            # the page measures the length where the ends are drawn; `text`
+            # stays the length as built, for a page that does not
+            out["measured"] = True
     return out
 
 
@@ -157,14 +211,30 @@ def _label(lb) -> dict:
     out: dict[str, Any] = {"at": _point(lb.at), "text": str(lb.text)}
     if lb.color is not None:
         out["color"] = _color(lb.color)
+    where = f"Label {lb.text!r}"
     leader = lb.leader
-    if leader is True:
-        out["leader"] = list(DEFAULT_LEADER)
-    elif leader is not None and leader is not False:
+    by_hand = leader is not None and leader is not True
+    if lb.side is not None and lb.side not in SIDES:
+        raise ValueError(f"{where}: side= is one of {', '.join(SIDES)}, not {lb.side!r}")
+    if by_hand and lb.side is not None:
+        raise ValueError(f"{where}: side= and leader= both say where the plate goes; give one")
+    if lb.distance is not None and (
+        isinstance(lb.distance, bool) or not isinstance(lb.distance, (int, float)) or not lb.distance > 0
+    ):
+        raise ValueError(f"{where}: distance= is a factor above 0, not {lb.distance!r}")
+    if not by_hand:
+        # The page places the plate; a page from before that draws it on `at`.
+        out["place"] = lb.side or "auto"
+        if lb.distance is not None:
+            out["distance"] = float(lb.distance)
+    elif leader is not False:
         values = list(leader) if not hasattr(leader, "X") else _point(leader)
         out["leader"] = (
             [float(v) for v in values] if len(values) == 2 else _point(values)
         )
+    on = _on(lb.on, f"Label {lb.text!r}")
+    if on is not None:
+        out[ON] = on
     return out
 
 
@@ -270,6 +340,7 @@ def _highlight(h) -> tuple[list[dict], list[dict]]:
             h = Highlight(h)
 
     color = _color(h.color)
+    on = _on(h.on, "Highlight")
     edges, faces = [], []
     for obj in _flatten(h.obj):
         shape = _wrapped(obj)
@@ -294,6 +365,8 @@ def _highlight(h) -> tuple[list[dict], list[dict]]:
                 entry["color"] = color
             if h.width is not None:
                 entry["width"] = float(h.width)
+            if on is not None:
+                entry[ON] = on
             edge_entries.append(entry)
     face_entries = []
     for shape_faces, deflection in faces:
@@ -304,6 +377,8 @@ def _highlight(h) -> tuple[list[dict], list[dict]]:
                 entry["color"] = color
             if h.opacity is not None:
                 entry["opacity"] = float(h.opacity)
+            if on is not None:
+                entry[ON] = on
             face_entries.append(entry)
     return edge_entries, face_entries
 
@@ -334,6 +409,54 @@ def encode_annotations(
     if text_scale is not None:
         out["text_scale"] = float(text_scale)
     return out or None
+
+
+def resolve_attachments(shapes: dict, annotations: dict, mechanism: dict | None = None) -> dict:
+    """`annotations` with each `on=` glob replaced by the tree path the page attaches the annotation to.
+
+    The path is the first leaf the glob names, not a group: joints move leaves
+    (mechanism.py), and a leaf's place carries every move of the groups above
+    it too (explode, a move loop). With joints (`mechanism`, resolved), a glob
+    whose leaves move under different joints raises, as one that names
+    nothing does: the annotation can follow only one of them, and an agent's
+    glob that takes in too much would otherwise pick one without a word.
+    """
+    mover = {path: joint["name"] for joint in (mechanism or {}).get("joints", []) for path in joint["parts"]}
+
+    def path_of(pattern: str, what: str) -> str:
+        found = leaves_named(shapes, pattern, _names_node)
+        if not found:
+            raise ValueError(f"{what}: on={pattern!r} names no part")
+        if mechanism is not None:
+            moves = {path: mover.get(path) for path in found}
+            if len(set(moves.values())) > 1:
+                listed = ", ".join(
+                    f"{path} ({'fixed' if joint is None else f'joint {joint!r}'})" for path, joint in moves.items()
+                )
+                raise ValueError(f"{what}: on={pattern!r} names parts that move apart: {listed}; name one of them")
+        return found[0]
+
+    out = dict(annotations)
+    for key, what in (("labels", "label"), ("edges", "highlight"), ("faces", "highlight")):
+        entries = []
+        for entry in annotations.get(key) or []:
+            entry = dict(entry)
+            on = entry.pop(ON, None)
+            if on is not None:
+                entry["group"] = path_of(on, f"{what} {entry['text']!r}" if key == "labels" else what)
+            entries.append(entry)
+        if key in out:
+            out[key] = entries
+    dims = []
+    for entry in annotations.get("dims") or []:
+        entry = dict(entry)
+        on = entry.pop(ON, None)
+        if on is not None:
+            entry["groups"] = [None if end is None else path_of(end, f"dim {entry['text']!r}") for end in on]
+        dims.append(entry)
+    if "dims" in out:
+        out["dims"] = dims
+    return out
 
 
 def _entries(value, cls) -> list:
@@ -369,12 +492,19 @@ ANNOTATION_KEYWORDS = ("dims", "labels", "highlight", "caption", "scale_bar", "t
 
 _ANNOTATION_DOC = """
 Annotations (ocp_viewer), drawn over the model and carried by screenshots:
-    dims:       Dimensions: [(a, b), (a, b, "text"), Dim(a, b, text, color, offset)];
+    dims:       Dimensions: [(a, b), (a, b, "text"), Dim(a, b, text, color, offset, on)];
                 a and b are points in mm, the label is the length ("12.10") unless given
-    labels:     Texts at points: [(at, "text"), Label(at, text, color, leader)];
-                leader=True or (dx, dy) pixels or a point puts the plate away, with a line
+    labels:     Texts at points: [(at, "text"), Label(at, text, color, leader, on, side,
+                distance)]: the viewer places the plate beside the model, with a line to
+                the point; side="left", "up-right", ... where it would rather go, distance
+                a factor on the line's length; leader=(dx, dy) pixels (dy up) or a point
+                places it by hand, leader=False on the point
     highlight:  Edges, faces or shapes drawn thick and coloured: [edge, (face, "red"),
-                Highlight(obj, color, width, opacity)]
+                Highlight(obj, color, width, opacity, on)]
+    on=:        (Dim, Label, Highlight) The part the annotation rides on when it moves
+                (joints, explode), by name or glob as Joint's parts; a Dim takes one for
+                both ends or a pair (on_a, on_b), None for a fixed end, and then measures
+                its length where the ends are drawn. Points are given as built.
     caption:    A text in the top left corner
     scale_bar:  Draw a scale bar in the bottom left corner (default False)
     text_scale: Factor on the size of all annotation texts (default 1.0)
@@ -437,8 +567,9 @@ class AnnotatingViewer(Viewer):
 
     def _tessellate(self, *cad_objs, **kwargs):
         result = super()._tessellate(*cad_objs, **kwargs)
+        mechanism = resolve_mechanism(result[1], self._mechanism, _names_node) if self._mechanism else None
         if self._annotations:
-            result[1]["annotations"] = self._annotations
+            result[1]["annotations"] = resolve_attachments(result[1], self._annotations, mechanism)
         if self._scene:
             result[1]["scene"] = self._scene
         if self._project:
@@ -447,8 +578,8 @@ class AnnotatingViewer(Viewer):
             result[1]["new_version"] = self._new_version
         if self._see_through:
             mark_see_through(result[1], self._see_through)
-        if self._mechanism:
-            result[1]["mechanism"] = resolve_mechanism(result[1], self._mechanism, _names_node)
+        if mechanism is not None:
+            result[1]["mechanism"] = mechanism
         return result
 
 

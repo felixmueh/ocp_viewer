@@ -1399,3 +1399,63 @@ def test_the_demo_s_watch_rebuilds_for_the_head_picked(standalone, browser):
         watcher.kill()
         watcher.wait()
         context.close()
+
+
+# ==============================================================================
+# Annotations on moving parts (.scratch/viewer-explain in cad_viewer)
+# ==============================================================================
+
+# The lamp's underside and the base plate's top below it, 47.5 mm apart as built.
+LAMP_UNDERSIDE, PLATE_TOP = (67, 0, 57.5), (67, 0, 10)
+
+
+def overlay_texts(page):
+    """The texts the annotation overlay draws from now on, read by `drawn_texts`."""
+    page.evaluate(
+        """() => {
+            const overlay = window.ocpViewerPage.viewer().rendered.scene.getObjectByName("annotationOverlay");
+            const ctx = overlay.ctx;
+            window.__drawnTexts = [];
+            if (!ctx.__recording) {
+                const fillText = ctx.fillText.bind(ctx);
+                ctx.fillText = (text, x, y) => {
+                    window.__drawnTexts.push([text, x, y]);
+                    fillText(text, x, y);
+                };
+                ctx.__recording = true;
+            }
+        }"""
+    )
+
+
+def drawn_texts(page):
+    return page.evaluate("window.__drawnTexts.map(([text, x, y]) => [text, Math.round(x), Math.round(y)])")
+
+
+def test_annotations_on_a_jointed_part_follow_the_slider(gimbal):
+    r, page = gimbal
+    show(
+        r,
+        labels=[ocp_viewer.Label(LAMP_UNDERSIDE, "lamp", on="head")],
+        dims=[ocp_viewer.Dim(LAMP_UNDERSIDE, PLATE_TOP, on=("head", None))],
+    )
+    wait_for(page, "viewer().rendered.scene.getObjectByName('annotationOverlay') !== undefined")
+    overlay_texts(page)
+    slide(page, "pitch", 30)
+    page.wait_for_function("window.__drawnTexts.length >= 2")
+    texts = {text: (x, y) for text, x, y in drawn_texts(page)}
+    # Turned 30° down about the pitch axis (y through (0, 0, 90)), the lamp's
+    # underside comes nearer the plate: the gap is measured where it is drawn.
+    a = [LAMP_UNDERSIDE[0], LAMP_UNDERSIDE[2] - 90]
+    turned = (a[0] * math.cos(math.radians(30)) + a[1] * math.sin(math.radians(30)),
+              -a[0] * math.sin(math.radians(30)) + a[1] * math.cos(math.radians(30)) + 90)
+    gap = math.dist((turned[0], 0, turned[1]), PLATE_TOP)
+    assert f"{gap:.2f}" in texts, texts
+    assert "lamp" in texts
+
+    overlay_texts(page)
+    slide(page, "pitch", 0)
+    page.wait_for_function("window.__drawnTexts.length >= 2")
+    back = {text: (x, y) for text, x, y in drawn_texts(page)}
+    assert "47.50" in back
+    assert back["lamp"] != texts["lamp"]
