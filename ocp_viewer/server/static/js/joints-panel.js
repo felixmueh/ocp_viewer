@@ -41,9 +41,11 @@
  * meanwhile, `whenSettled`), and dropped with a notice if it is still unknown.
  *
  * **The lock** (ticket 05). Locked, the default, the view behaves as without
- * joints: clicks pick and select. Unlocked (the header's button, or J), the
- * renderer draws a gizmo on each joint and a drag on a gizmo or on a part
- * drives its joint (three-cad-viewer `Viewer.setJointGizmos`): the panel
+ * joints: clicks pick and select. Unlocked (the header's button, or J), a
+ * click on a jointed part selects its joint, whose small handle then shows,
+ * and a drag on the handle or on a part drives its joint (three-cad-viewer
+ * `Viewer.setJointGizmos`); the selected joint's row is marked, and a click
+ * on a joint's name selects it in the view. The panel
  * hands over the joints as drawn now (`jointGizmos`) after every pose change
  * and turns the values a drag asks for into poses, as the slider does. One
  * lock for the page, not per tab: it is a way of working, not a property of
@@ -157,8 +159,9 @@ function turned(point, axis, center, degrees) {
  * The joints as drawn at `values`, for three-cad-viewer's `setJointGizmos`:
  * each joint's axis and origin carried by the motions of its parent chain
  * (the parent's first, then up to the root, as `placementOf` places parts),
- * its value and limits, the parts it moves directly. Followers get no gizmo
- * (`handle: false`), but their parts can still be dragged.
+ * its value and limits, the parts it moves directly. Followers get no handle
+ * (`handle: false`), but their parts can still be dragged, and a click on
+ * them selects their leader (`leader`).
  */
 export function jointGizmos(mechanism, values) {
     const byName = new Map(mechanism.joints.map((joint) => [joint.name, joint]));
@@ -184,7 +187,8 @@ export function jointGizmos(mechanism, values) {
             value: values[joint.name],
             limits: joint.limits,
             parts: joint.parts,
-            handle: joint.follows === null
+            handle: joint.follows === null,
+            ...(joint.follows === null ? {} : { leader: joint.follows.joint })
         };
     });
 }
@@ -285,6 +289,9 @@ export function createJointsPanel({ element, send, getViewer }) {
     // Escape puts back.
     let unlocked = false;
     let dragStart = null;
+    // The joint selected in the view (its handle shows), marked in its row;
+    // a click on a row's name selects it there too.
+    let selectedJoint = null;
 
     // --------------------------------------------------------------------------
     // Configurations
@@ -468,8 +475,27 @@ export function createJointsPanel({ element, send, getViewer }) {
             // pose before the drag is put back as a whole.
             if (cancelled && dragStart !== null && mechanism !== null) pose(dragStart);
             dragStart = null;
+        },
+        onSelect(name) {
+            selectedJoint = name;
+            markSelected();
         }
     };
+
+    /** Mark the selected joint's row (and only while unlocked). */
+    function markSelected() {
+        for (const [name, entry] of rows) {
+            entry.row?.classList.toggle("ocp-joint-selected", unlocked && name === selectedJoint);
+        }
+    }
+
+    /** A click on a joint's name, while unlocked: select it in the view (a follower: its leader), or none if it is selected. */
+    function selectFromRow(joint) {
+        const viewer = getViewer();
+        if (!unlocked || typeof viewer?.selectJointGizmo !== "function") return;
+        const name = joint.follows === null ? joint.name : joint.follows.joint;
+        viewer.selectJointGizmo(name === selectedJoint ? null : name);
+    }
 
     /** Hand the renderer the joints as drawn now, while unlocked; nothing to do while locked. */
     function showGizmos() {
@@ -480,6 +506,7 @@ export function createJointsPanel({ element, send, getViewer }) {
 
     function setUnlocked(flag) {
         unlocked = flag;
+        selectedJoint = null;
         if (unlocked) showGizmos();
         else getViewer()?.setJointGizmos?.(null);
         render();
@@ -658,6 +685,8 @@ export function createJointsPanel({ element, send, getViewer }) {
         const line = make("div", "ocp-joint-line");
         const name = make("span", "ocp-joint-name", joint.name);
         if (joint.note) name.title = joint.note;
+        name.addEventListener("click", () => selectFromRow(joint));
+        row.classList.toggle("ocp-joint-selected", unlocked && joint.name === selectedJoint);
         line.append(name);
         if (joint.follows !== null) {
             // A follower has no slider: its value is its leader's times the ratio.
@@ -666,7 +695,7 @@ export function createJointsPanel({ element, send, getViewer }) {
             const ratio = formatValue(joint.follows.ratio);
             line.append(make("span", "ocp-joint-follows", `follows ${joint.follows.joint} \u00d7${ratio}`));
             row.append(line);
-            rows.set(joint.name, { follower: value });
+            rows.set(joint.name, { follower: value, row });
             return row;
         }
         const [lo, hi] = joint.limits;
@@ -694,7 +723,7 @@ export function createJointsPanel({ element, send, getViewer }) {
             make("span", "", `${whyHi ? `${whyHi} ` : ""}${formatValue(hi)}${unit(joint)}`)
         );
         row.append(limits);
-        rows.set(joint.name, { slider, field });
+        rows.set(joint.name, { slider, field, row });
         return row;
     }
 
@@ -769,6 +798,7 @@ export function createJointsPanel({ element, send, getViewer }) {
         rows = new Map();
         configItems = [];
         element.replaceChildren();
+        element.classList.toggle("ocp-joints-unlocked", unlocked);
         if (mechanism === null) return;
         const header = make("div", "ocp-joints-header");
         header.append(
@@ -793,7 +823,7 @@ export function createJointsPanel({ element, send, getViewer }) {
             unlocked ? "\u25cb unlocked" : "\u25cf locked",
             unlocked
                 ? `Lock (${LOCK_KEY.toUpperCase()}): clicks pick and select again`
-                : `Unlock (${LOCK_KEY.toUpperCase()}): gizmos on the joints; drag them, or the parts, to move the joints`,
+                : `Unlock (${LOCK_KEY.toUpperCase()}): click a part to show its joint's handle; drag the handle, or the part, to move the joint`,
             () => setUnlocked(!unlocked)
         );
         lock.classList.toggle("ocp-joints-on", unlocked);
@@ -895,6 +925,8 @@ export function createJointsPanel({ element, send, getViewer }) {
         ghosted = false;
         pairs = [];
         editing = null;
+        // And the joints' handle with its selection: none is selected now.
+        selectedJoint = null;
         // The rows drawn for the last model, which pose() below would update.
         rows = new Map();
         configItems = [];
@@ -1020,7 +1052,8 @@ export function createJointsPanel({ element, send, getViewer }) {
             pausedBy,
             playing,
             arrivals,
-            unlocked
+            unlocked,
+            selectedJoint
         };
     }
 

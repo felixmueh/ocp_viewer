@@ -262,3 +262,17 @@
 .ocp-joints-notice {
     color: var(--ocp-joints-collision);
 }
+
+/* Unlocked: the joint selected in the view, marked in the handle's amber;
+   a click on a name selects that joint there. */
+#ocp_joints.ocp-joints-unlocked .ocp-joint-name {
+    cursor: pointer;
+}
+
+.ocp-joint-selected {
+    box-shadow: inset 2px 0 0 rgb(226, 173, 65);
+}
+
+.ocp-joint-selected .ocp-joint-name {
+    font-weight: 600;
+}

@@ -599,7 +599,7 @@ def test_shift_click_still_pins_a_tab_for_compare(gimbal):
 
 
 def handles(page):
-    """{joint: {"handle": [x, y] | None, "anchor": [x, y] | None}} in page coordinates (three-cad-viewer `jointGizmoHandles`)."""
+    """{joint: {"selected": bool, "handle": [x, y] | None, "anchor": [x, y] | None}} in page coordinates (three-cad-viewer `jointGizmoHandles`); only the selected joint has a handle."""
     found = page.evaluate("window.ocpViewerPage.viewer().jointGizmoHandles()")
     return {entry["name"]: entry for entry in found}
 
@@ -618,6 +618,23 @@ def drag(page, start, moves, release=True):
         page.mouse.move(x + dx, y + dy, steps=4)
     if release:
         page.mouse.up()
+
+
+def select_joint(page, joint):
+    """Click the middle of `joint`'s parts in the view, as Felix does to show its handle."""
+    page.mouse.click(*handles(page)[joint]["anchor"])
+    wait_for(page, f"viewer().getSelectedJointGizmo() === {joint!r}")
+
+
+def selected_rows(page):
+    return page.evaluate(
+        """[...document.querySelectorAll("#ocp_joints .ocp-joint.ocp-joint-selected .ocp-joint-name")]
+            .map((name) => name.textContent)"""
+    )
+
+
+# A spot of the view with nothing drawn: right of the model, under the view cube.
+EMPTY = (1000, 220)
 
 
 def slider_value(page, joint):
@@ -647,8 +664,11 @@ def test_locked_by_default_the_lock_and_j_show_and_hide_the_gizmos(gimbal):
         "pitch": True,
         "yaw": True,
         "shade": True,
-        "idler": False,  # a follower: no gizmo, but its parts can be dragged
+        "idler": False,  # a follower: no handle, but its parts can be dragged
     }
+    assert {gizmo["name"]: gizmo.get("leader") for gizmo in gizmos}["idler"] == "pitch"
+    # No handle until a part is clicked.
+    assert all(entry["handle"] is None for entry in handles(page).values())
     # The IK button is there, kept for ticket 06, and off.
     assert page.locator("#ocp_joints .ocp-joints-ik").is_disabled()
     page.keyboard.press("j")
@@ -668,9 +688,51 @@ def test_a_childs_gizmo_turns_with_its_parent(gimbal):
     assert [round(a, 4) for a in axis] == [0.866, 0, 0.5]
 
 
-def test_dragging_a_gizmo_turns_its_joint_and_the_slider_follows(gimbal):
+def test_a_click_on_a_part_shows_only_its_joints_handle(gimbal):
     _r, page = gimbal
     unlock(page)
+    select_joint(page, "pitch")
+    shown = {name: entry["handle"] is not None for name, entry in handles(page).items()}
+    assert shown == {"pitch": True, "yaw": False, "shade": False, "idler": False}
+    assert selected_rows(page) == ["pitch"]
+    assert state(page)["selectedJoint"] == "pitch"
+    # Another jointed part switches; the follower's part selects its leader.
+    select_joint(page, "shade")
+    assert selected_rows(page) == ["shade"]
+    page.mouse.click(*handles(page)["idler"]["anchor"])
+    wait_for(page, "viewer().getSelectedJointGizmo() === 'pitch'")
+    # A click on empty space selects none; nothing moved.
+    page.mouse.click(*EMPTY)
+    wait_for(page, "viewer().getSelectedJointGizmo() === null")
+    assert selected_rows(page) == []
+    assert all(entry["handle"] is None for entry in handles(page).values())
+    assert state(page)["values"] == {"pitch": 0, "yaw": 0, "shade": 0, "idler": 0}
+
+
+def test_a_click_on_a_joints_name_selects_it_in_the_view(gimbal):
+    _r, page = gimbal
+    name = lambda joint: page.locator("#ocp_joints .ocp-joint-name", has_text=joint)
+    name("yaw").click()  # locked: nothing to select
+    assert page.evaluate("window.ocpViewerPage.viewer().getSelectedJointGizmo()") is None
+    unlock(page)
+    name("yaw").click()
+    wait_for(page, "viewer().getSelectedJointGizmo() === 'yaw'")
+    assert handles(page)["yaw"]["handle"] is not None
+    assert selected_rows(page) == ["yaw"]
+    name("yaw").click()  # again: none
+    wait_for(page, "viewer().getSelectedJointGizmo() === null")
+    name("idler").click()  # a follower: its leader
+    wait_for(page, "viewer().getSelectedJointGizmo() === 'pitch'")
+    # Locking drops the selection.
+    page.locator("#ocp_joints .ocp-joints-lock").click()
+    wait_for(page, "!state().unlocked && state().selectedJoint === null")
+    assert selected_rows(page) == []
+
+
+def test_dragging_the_revolute_handle_turns_its_joint_and_the_slider_follows(gimbal):
+    _r, page = gimbal
+    unlock(page)
+    select_joint(page, "pitch")
     before = camera_position(page)
     drag(page, handles(page)["pitch"]["handle"], [(20, 20), (40, 50)])
     pitch = state(page)["values"]["pitch"]
@@ -679,6 +741,19 @@ def test_dragging_a_gizmo_turns_its_joint_and_the_slider_follows(gimbal):
     assert state(page)["values"]["idler"] == pytest.approx(-2 * pitch)
     assert moves(page)["/Group/pitch arm/beam"][0][0] == pytest.approx(pitch, abs=1e-4)
     assert camera_position(page) == before, "the camera did not orbit"
+
+
+def test_dragging_the_prismatic_handle_slides_its_joint(gimbal):
+    _r, page = gimbal
+    unlock(page)
+    select_joint(page, "shade")
+    # The arrow points along +x, lower right on screen in the demo's view.
+    drag(page, handles(page)["shade"]["handle"], [(20, 10), (300, 150)])
+    assert state(page)["values"]["shade"] == 8
+    drag(page, handles(page)["shade"]["handle"], [(-20, -10), (-300, -150)])
+    assert state(page)["values"]["shade"] == -4
+    assert state(page)["values"]["pitch"] == 0 and state(page)["values"]["yaw"] == 0
+    assert state(page)["selectedJoint"] == "shade"
 
 
 def test_dragging_a_part_drives_its_own_joint_clamped_to_the_limits(gimbal):
@@ -696,6 +771,8 @@ def test_dragging_a_part_drives_its_own_joint_clamped_to_the_limits(gimbal):
     drag(page, handles(page)["pitch"]["anchor"], [(0, 40), (0, 90)])
     assert state(page)["values"]["pitch"] != 0
     assert state(page)["values"]["shade"] == second
+    # A part drag selects its joint too.
+    assert state(page)["selectedJoint"] == "pitch"
 
 
 def test_dragging_a_followers_part_drives_its_leader(gimbal):
@@ -711,6 +788,7 @@ def test_escape_during_a_drag_puts_the_pose_back(gimbal):
     _r, page = gimbal
     slide(page, "pitch", 20)
     unlock(page)
+    select_joint(page, "pitch")
     drag(page, handles(page)["pitch"]["handle"], [(30, 30), (60, 60)], release=False)
     assert state(page)["values"]["pitch"] != 20
     page.keyboard.press("Escape")
