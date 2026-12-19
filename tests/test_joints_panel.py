@@ -12,14 +12,16 @@ through `window.ocpViewerPage` (viewer.html), what the renderer draws through
 Skipped where Playwright or a Chromium is missing, as the other page tests.
 """
 
+import dataclasses
 import importlib.util
+import math
 import shutil
 from pathlib import Path
 
 import pytest
 
 import ocp_viewer
-from ocp_viewer import Joint
+from ocp_viewer import Joint, Pose
 from ocp_viewer.mechanism import check_mechanism
 from ocp_viewer.server.tabs import tab_id
 
@@ -171,6 +173,84 @@ def test_a_slider_moves_its_parts_and_a_child_joints_parts_with_them(gimbal):
     assert drawn["/Group/head/lamp"] == [(-20, [0, 0, 0]), (30, [0, 0, 0])]
     assert "/Group/base plate" not in drawn
     assert state(page)["values"]["pitch"] == 30
+
+
+def _two_way_shade():
+    """The demo's joints with the shade sliding two ways on the lamp: along it on "shade", which has no part of
+    its own, and across it on "shade across", which hangs on "shade" and holds the part."""
+    along = next(joint for joint in demo.JOINTS if joint.name == "shade")
+    return [
+        *(joint for joint in demo.JOINTS if joint.name != "shade"),
+        dataclasses.replace(along, parts=[]),
+        Joint("shade across", kind="prismatic", parent="shade", parts=["shade"], axis=(0, 1, 0), origin=None, at=0,
+              limits=(-3, 3)),
+    ]
+
+
+def test_a_joint_without_parts_moves_the_parts_of_the_joints_on_it(gimbal):
+    r, page = gimbal
+    show(r, joints=_two_way_shade(), poses=[Pose("aside", yaw=30, shade=6, **{"shade across": -2})])
+    wait_for(page, "'shade across' in state().values")
+    slide(page, "shade", 5)
+    slide(page, "shade across", 3)
+    # The part's own slide first, then the one that carries it.
+    assert moves(page)["/Group/shade"] == [(0, [0, 3, 0]), (0, [5, 0, 0])]
+    # A configuration sets both, and the yaw above them.
+    click_configuration(page, "aside")
+    wait_for(page, "state().values.yaw === 30")
+    assert moves(page)["/Group/shade"] == [(0, [0, -2, 0]), (0, [6, 0, 0]), (30, [0, 0, 0])]
+
+
+def test_a_joint_without_parts_has_its_handle_on_the_parts_it_carries(gimbal):
+    r, page = gimbal
+    show(r, joints=_two_way_shade())
+    wait_for(page, "'shade across' in state().values")
+    unlock(page)
+    page.locator("#ocp_joints .ocp-joint-name", has_text="shade").first.click()
+    wait_for(page, "viewer().getSelectedJointGizmo() === 'shade'")
+    found = handles(page)
+    assert found["shade"]["handle"] is not None
+    assert found["shade"]["anchor"] == found["shade across"]["anchor"]  # on the shade, not at the origin
+    # Dragging its handle slides the part along the lamp.
+    drag(page, found["shade"]["handle"], [(40, 0)])
+    assert state(page)["values"]["shade"] > 0.5
+    assert state(page)["values"]["shade across"] == 0
+
+
+def _shade_by_function():
+    """The demo's joints with the shade's place a function of pitch and yaw: no slider, set by both."""
+    along = next(joint for joint in demo.JOINTS if joint.name == "shade")
+    place = lambda pitch, yaw: 6 * math.sin(math.radians(pitch)) * math.cos(math.radians(yaw))
+    return [
+        *(joint for joint in demo.JOINTS if joint.name != "shade"),
+        dataclasses.replace(along, follows=(("pitch", "yaw"), place), limits=(-6, 6), limit_notes=None),
+    ], place
+
+
+def test_a_follower_by_a_function_follows_both_its_leaders(gimbal):
+    r, page = gimbal
+    joints, place = _shade_by_function()
+    show(r, joints=joints, poses=[Pose("reach", pitch=35, yaw=45)])
+    wait_for(page, "document.querySelectorAll('#ocp_joints .ocp-joint-follows').length === 2")
+    slide(page, "pitch", 30)
+    slide(page, "yaw", -20)
+    # Between the table's samples, to a hundredth of a millimetre.
+    assert state(page)["values"]["shade"] == pytest.approx(place(30, -20), abs=0.01)
+    (offset, _yaw, _pitch) = moves(page)["/Group/shade"]
+    assert offset[1][0] == pytest.approx(place(30, -20), abs=0.01)
+    # The row says what it follows; it has no slider.
+    row = page.locator("#ocp_joints .ocp-joint", has_text="shade")
+    assert "follows pitch, yaw" in row.text_content()
+    assert row.locator(".ocp-joint-slider").count() == 0
+    # A configuration glides the leaders, and the follower with them.
+    click_configuration(page, "reach")
+    wait_for(page, "state().values.pitch === 35 && state().values.yaw === 45")
+    assert state(page)["values"]["shade"] == pytest.approx(place(35, 45), abs=0.01)
+    # Dragging its part drives nothing: no one leader to turn.
+    unlock(page)
+    before = state(page)["values"]
+    drag(page, handles(page)["shade"]["anchor"], [(20, 10), (60, 30)])
+    assert state(page)["values"] == before
 
 
 def test_a_follower_follows_its_leader_by_its_ratio(gimbal):

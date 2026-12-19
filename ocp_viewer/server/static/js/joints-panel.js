@@ -83,10 +83,39 @@ function clamp(joint, value) {
 }
 
 /**
+ * A follower by a function, read from its table (mechanism.py): `follows.values`
+ * holds the function over `follows.axes`, one `[lo, hi, samples]` per leader,
+ * the first leader the slow index. Linear between the samples in every
+ * leader, and held at the table's edge outside it.
+ */
+export function tableValue(follows, at) {
+    const cells = follows.axes.map(([lo, hi, samples], i) => {
+        if (samples < 2 || !(hi > lo)) return [0, 0];
+        const t = Math.min(1, Math.max(0, (at[i] - lo) / (hi - lo))) * (samples - 1);
+        const index = Math.min(Math.floor(t), samples - 2);
+        return [index, t - index];
+    });
+    let value = 0;
+    for (let corner = 0; corner < 1 << cells.length; corner++) {
+        let weight = 1;
+        let offset = 0;
+        cells.forEach(([index, part], i) => {
+            const upper = (corner >> i) & 1;
+            weight *= upper === 1 ? part : 1 - part;
+            const samples = follows.axes[i][2];
+            offset = offset * samples + Math.min(index + upper, samples - 1);
+        });
+        if (weight !== 0) value += weight * follows.values[offset];
+    }
+    return value;
+}
+
+/**
  * Every joint's value for the leaders' values `given` (followers in it are
  * ignored): a leader the page has no value for is at its `at`, every value is
  * clamped to its limits, and a follower is at `at + ratio × (leader − leader's
- * at)`, clamped to its own limits (one step only, as Python checks).
+ * at)`, or where its table says for its leaders' values, clamped to its own
+ * limits (one step only, as Python checks).
  */
 export function jointValues(mechanism, given) {
     const values = {};
@@ -98,6 +127,11 @@ export function jointValues(mechanism, given) {
     const byName = new Map(mechanism.joints.map((joint) => [joint.name, joint]));
     for (const joint of mechanism.joints) {
         if (joint.follows === null) continue;
+        if (joint.follows.values !== undefined) {
+            const at = joint.follows.joints.map((name) => values[name] ?? byName.get(name)?.at ?? 0);
+            values[joint.name] = clamp(joint, tableValue(joint.follows, at));
+            continue;
+        }
         const leader = byName.get(joint.follows.joint);
         const offset = leader === undefined ? 0 : values[leader.name] - leader.at;
         values[joint.name] = clamp(joint, joint.at + joint.follows.ratio * offset);
@@ -159,12 +193,18 @@ function turned(point, axis, center, degrees) {
  * The joints as drawn at `values`, for three-cad-viewer's `setJointGizmos`:
  * each joint's axis and origin carried by the motions of its parent chain
  * (the parent's first, then up to the root, as `placementOf` places parts),
- * its value and limits, the parts it moves directly. Followers get no handle
- * (`handle: false`), but their parts can still be dragged, and a click on
- * them selects their leader (`leader`).
+ * its value and limits, the parts it moves directly. A joint without parts
+ * (it only carries the joints on it) gets the parts of those joints, so its
+ * handle stands on what it moves. Followers get no handle (`handle: false`),
+ * but their parts can still be dragged, and a click on them selects their
+ * leader (`leader`).
  */
 export function jointGizmos(mechanism, values) {
     const byName = new Map(mechanism.joints.map((joint) => [joint.name, joint]));
+    const carriedBy = (joint) =>
+        mechanism.joints
+            .filter((other) => other.parent === joint.name)
+            .flatMap((child) => (child.parts.length > 0 ? child.parts : carriedBy(child)));
     return mechanism.joints.map((joint) => {
         let axis = [...joint.axis];
         let origin = joint.origin === null ? null : [...joint.origin];
@@ -186,7 +226,7 @@ export function jointGizmos(mechanism, values) {
             origin,
             value: values[joint.name],
             limits: joint.limits,
-            parts: joint.parts,
+            parts: joint.parts.length > 0 ? joint.parts : carriedBy(joint),
             handle: joint.follows === null,
             ...(joint.follows === null ? {} : { leader: joint.follows.joint }),
             ...(joint.drag_with ? { dragWith: joint.drag_with } : {}),
@@ -466,9 +506,11 @@ export function createJointsPanel({ element, send, getViewer }) {
             if (joint === undefined) return;
             if (joint.follows === null) return userSets(joint, value);
             // A follower's part: drive its leader so that the follower lands
-            // on `value` (follower − at = ratio × (leader − leader's at)).
+            // on `value` (follower − at = ratio × (leader − leader's at)). A
+            // follower by a function has no one leader to turn: its part
+            // drives nothing.
             const leader = mechanism.joints.find((entry) => entry.name === joint.follows.joint);
-            if (leader === undefined || joint.follows.ratio === 0) return;
+            if (leader === undefined || !joint.follows.ratio) return;
             userSets(leader, leader.at + (value - joint.at) / joint.follows.ratio);
         },
         onDragEnd(name, cancelled) {
@@ -691,11 +733,14 @@ export function createJointsPanel({ element, send, getViewer }) {
         row.classList.toggle("ocp-joint-selected", unlocked && joint.name === selectedJoint);
         line.append(name);
         if (joint.follows !== null) {
-            // A follower has no slider: its value is its leader's times the ratio.
+            // A follower has no slider: its value is its leader's times the ratio, or its function's.
             const value = make("span", "ocp-joint-follower");
             line.append(value, make("span", "ocp-joint-unit", unit(joint)));
-            const ratio = formatValue(joint.follows.ratio);
-            line.append(make("span", "ocp-joint-follows", `follows ${joint.follows.joint} \u00d7${ratio}`));
+            const how =
+                joint.follows.values !== undefined
+                    ? joint.follows.joints.join(", ")
+                    : `${joint.follows.joint} \u00d7${formatValue(joint.follows.ratio)}`;
+            line.append(make("span", "ocp-joint-follows", `follows ${how}`));
             row.append(line);
             rows.set(joint.name, { follower: value, row });
             return row;

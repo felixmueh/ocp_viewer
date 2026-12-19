@@ -6,6 +6,7 @@ offline, as test_see_through.py does: the core hands back what it would send.
 """
 
 import inspect
+import math
 
 import pytest
 
@@ -221,7 +222,15 @@ def test_show_s_signature_lists_the_keywords():
         ({"joints": _joints(kind="hinge")}, "kind must be one of"),
         ({"joints": _joints(origin=None)}, "origin must be three numbers"),
         ({"joints": _joints(at=True)}, "must be a finite number"),
-        ({"joints": _joints(parts=[])}, "names parts"),
+        ({"joints": _joints(parts=3)}, "names parts"),
+        ({"joints": _joints(parts=[""])}, "names parts"),
+        # a joint without parts that no joint hangs on moves nothing
+        ({"joints": [*_joints(), Joint("slide", parts=[], axis=(1, 0, 0), origin=None, at=0, limits=(0, 1),
+                                        kind="prismatic")]}, "joint 'slide' has no parts and is no joint's parent"),
+        ({"joints": [*_joints(), Joint("slide", parts=[], axis=(1, 0, 0), origin=None, at=0, limits=(0, 1),
+                                        kind="prismatic"),
+                     Joint("idler", parts="cable", axis=(0, 1, 0), origin=(0, 0, 0), at=0, limits=(-1, 1),
+                           follows=("slide", 1))]}, "joint 'slide' has no parts and is no joint's parent"),
         ({"joints": _joints(), "pose": 3}, "pose= is a pose's name"),
         ({"poses": [Pose("task")]}, "poses= needs joints="),
         ({"pose": "task"}, "pose= needs joints="),
@@ -239,6 +248,96 @@ def test_show_s_signature_lists_the_keywords():
 def test_a_mistake_raises_naming_it(kwargs, message):
     with pytest.raises(ValueError, match=message.replace("(", r"\(").replace(")", r"\)").replace("*", r"\*")):
         _mechanism(**kwargs)
+
+
+def test_a_joint_without_parts_carries_the_joints_that_hang_on_it():
+    """A part that slides two ways: the first slide holds no part, it only carries the second."""
+    joints = [
+        *_joints(),
+        Joint("slide y", parent="yaw", parts=[], axis=(0, 1, 0), origin=None, at=0, limits=(-4, 4), kind="prismatic"),
+        Joint("slide z", parent="slide y", parts="cable", axis=(0, 0, 1), origin=None, at=0, limits=(-4, 4),
+              kind="prismatic"),
+    ]
+    mechanism = _mechanism(joints=joints, poses=[Pose("bent", pitch=40, **{"slide y": -2.5, "slide z": 3})])
+    by_name = {joint["name"]: joint for joint in mechanism["joints"]}
+    assert by_name["slide y"]["parts"] == []
+    assert by_name["slide z"]["parts"] == ["/Group/cable"]
+    assert by_name["slide z"]["parent"] == "slide y"
+    assert mechanism["poses"][0]["values"] == {"pitch": 40.0, "slide y": -2.5, "slide z": 3.0}
+
+
+def _droop(pitch, yaw):
+    """A value two joints set together, not in proportion to either."""
+    return 5.5 * math.sin(math.radians(pitch)) * math.cos(math.radians(yaw))
+
+
+def test_a_follower_by_a_function_travels_as_a_table_over_its_leaders_limits():
+    joints = [
+        *_joints(at=0),
+        Joint("slide", parts="cable", axis=(1, 0, 0), origin=None, at=0, limits=(-6, 6), kind="prismatic",
+              follows=(("pitch", "yaw"), _droop)),
+    ]
+    follows = {joint["name"]: joint for joint in _mechanism(joints=joints)["joints"]}["slide"]["follows"]
+    # The page's code reads a follower's first leader and its ratio: none here.
+    assert follows["joint"] == "pitch"
+    assert follows["ratio"] is None
+    assert follows["joints"] == ["pitch", "yaw"]
+    (lo_p, hi_p, n_p), (lo_y, hi_y, n_y) = follows["axes"]
+    assert (lo_p, hi_p, lo_y, hi_y) == (-40.0, 136.0, -60.0, 60.0)
+    assert n_p == n_y >= 33
+    values = follows["values"]
+    assert len(values) == n_p * n_y
+    # The first leader is the slow index.
+    assert values[0] == pytest.approx(_droop(-40, -60), abs=1e-6)
+    assert values[n_y - 1] == pytest.approx(_droop(-40, 60), abs=1e-6)
+    assert values[-1] == pytest.approx(_droop(136, 60), abs=1e-6)
+    step = (hi_p - lo_p) / (n_p - 1)
+    assert values[3 * n_y + 5] == pytest.approx(_droop(lo_p + 3 * step, lo_y + 5 * (hi_y - lo_y) / (n_y - 1)), abs=1e-6)
+    # Fine enough that reading between the samples is right to a hundredth of a millimetre.
+    assert abs(_droop(lo_p + step / 2, 0) - (_droop(lo_p, 0) + _droop(lo_p + step, 0)) / 2) < 0.01
+
+
+def test_a_follower_by_a_function_of_one_leader():
+    joints = [
+        *_joints(),
+        Joint("idler", parts="cable", axis=(0, 1, 0), origin=(0, 0, 0), at=-160, limits=(-360, 360),
+              follows=("pitch", lambda pitch: -2 * pitch)),
+    ]
+    follows = {joint["name"]: joint for joint in _mechanism(joints=joints)["joints"]}["idler"]["follows"]
+    assert follows["joints"] == ["pitch"]
+    (lo, hi, n), = follows["axes"]
+    assert (lo, hi) == (-40.0, 136.0)
+    assert follows["values"][0] == 80.0
+    assert follows["values"][-1] == -272.0
+    assert len(follows["values"]) == n
+
+
+def _function_follower(function, leaders=("pitch", "yaw"), at=0):
+    return [
+        *_joints(at=0),
+        Joint("slide", parts="cable", axis=(1, 0, 0), origin=None, at=at, limits=(-6, 6), kind="prismatic",
+              follows=(leaders, function)),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("joints", "message"),
+    [
+        # as built, the function must give the joint's `at`
+        (_function_follower(_droop, at=1), "its function gives 0 as built (pitch=0, yaw=40), not at=1"),
+        (_function_follower(lambda pitch, yaw: pitch / (pitch - 136)), "its function failed at pitch="),
+        (_function_follower(lambda pitch, yaw: "far"), "its function must give a finite number"),
+        (_function_follower(lambda pitch, yaw: float("nan") if pitch > 100 else 0.0), "must give a finite number"),
+        (_function_follower(_droop, leaders=("pitch", "yawn")), "no joint 'yawn' to follow"),
+        (_function_follower(_droop, leaders=("pitch", "pitch")), "follows 'pitch' twice"),
+        (_function_follower(_droop, leaders=()), "follows must be"),
+        (_function_follower(lambda a, b, c, d: 0.0, leaders=("pitch", "yaw", "slide", "x")), "at most 3 joints"),
+        (_function_follower(lambda pitch, slide: 0.0, leaders=("pitch", "slide")), "cannot follow itself"),
+    ],
+)
+def test_a_mistake_in_a_follower_by_a_function_raises_naming_it(joints, message):
+    with pytest.raises(ValueError, match=message.replace("(", r"\(").replace(")", r"\)")):
+        _mechanism(joints=joints)
 
 
 def test_a_follower_of_a_follower_is_refused():

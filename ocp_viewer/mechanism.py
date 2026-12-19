@@ -28,6 +28,11 @@ leaves it names:
      "pose_dependent": [path, ...],
      "pose": name | {joint: value} | null}
 
+`follows` is null, `{"joint", "ratio"}`, or for a follower by a function
+`{"joint": first leader, "ratio": null, "joints": [leaders], "axes": [[lo, hi,
+samples], ...], "values": [...]}`: the function sampled over each leader's
+limits, the first leader the slow index.
+
 Checked in two steps, so a mistake is found before any tessellating where it
 can be: `check_mechanism` takes what the agent wrote (names, parents, limits,
 poses) when `show()` is called; `resolve_mechanism` takes the globs to the
@@ -57,6 +62,7 @@ tree, and a `loops` entry beside `joints`, are additions, not changes.
 
 from __future__ import annotations
 
+import itertools
 import math
 from dataclasses import dataclass, field
 from typing import Any
@@ -66,6 +72,13 @@ __all__ = ["Joint", "Pose", "check_mechanism", "resolve_mechanism"]
 REVOLUTE = "revolute"
 PRISMATIC = "prismatic"
 KINDS = (REVOLUTE, PRISMATIC)
+
+# A follower by a function travels as a table: samples per leader, over the
+# leader's limits, for one, two and three leaders. The page reads between
+# them (linearly), so a sine over 180° is right to 1e-3 of its amplitude with
+# two leaders; the table of three is coarse, and four would be too large.
+TABLE_SAMPLES = {1: 257, 2: 65, 3: 17}
+AS_BUILT_TOLERANCE = 1e-3  # degrees or mm between a follower's `at` and its function as built
 
 
 # ==============================================================================
@@ -79,7 +92,9 @@ class Joint:
 
     - `parts`: globs on part names or tree paths, as `see_through=` takes them;
       a group's name takes its whole subtree. A part belongs to at most one
-      joint, and one no joint names stays fixed.
+      joint, and one no joint names stays fixed. `[]` for a joint that only
+      carries the joints hanging on it by `parent`: a part that slides two
+      ways sits on the second of two prismatic joints, the first without parts.
     - `axis`, `origin`: the axis as a direction and a point on it, in model
       coordinates as the model is shown. A prismatic joint uses the direction
       only; its `origin` may be None.
@@ -90,6 +105,13 @@ class Joint:
     - `follows=("pitch", ratio)`: no slider of its own; its offset from `at` is
       `ratio` times the leader's offset from the leader's `at`, then clamped
       to its own limits.
+    - `follows=(("pitch", "yaw"), function)`: no slider either; its value is
+      `function(pitch, yaw)`, the leaders' values in, this joint's value out
+      (degrees or mm, not an offset), for motion that is not in proportion
+      to one joint: a part held by a constraint whose solution the agent
+      knows. One to three leaders. The function runs in Python when `show()`
+      is called, over the leaders' limits, and travels as a table the page
+      reads between; as built it must give `at`.
     - `drag_with="x"`: for a prismatic joint whose parent `x` is prismatic on
       another axis: dragging this joint's parts moves both, the grabbed point
       following the mouse in the plane of the two axes (its handle still moves
@@ -156,10 +178,11 @@ def _vector(value, what) -> list[float]:
     return [_number(v, what) for v in values]
 
 
-def _globs(value, what) -> list[str]:
+def _globs(value, what, *, may_be_empty=False) -> list[str]:
     if isinstance(value, str):
         value = [value]
-    if not isinstance(value, (list, tuple)) or not value or not all(isinstance(p, str) and p for p in value):
+    named = isinstance(value, (list, tuple)) and all(isinstance(p, str) and p for p in value)
+    if not named or not (value or may_be_empty):
         raise ValueError(f"{what} names parts: a name or glob, or a list of them, not {value!r}")
     return list(value)
 
@@ -211,12 +234,25 @@ def _joint(joint) -> dict:
 
     follows = joint.follows
     if follows is not None:
+        shape = "(leader, ratio) or (leaders, function)"
         if isinstance(follows, (str, bytes)) or not isinstance(follows, (list, tuple)) or len(follows) != 2:
-            raise ValueError(f"{where}: follows must be (leader, ratio), not {follows!r}")
-        leader, ratio = follows
-        if not isinstance(leader, str):
-            raise ValueError(f"{where}: follows names its leader by name, not {leader!r}")
-        follows = {"joint": leader, "ratio": _number(ratio, f"{where}: the follows ratio")}
+            raise ValueError(f"{where}: follows must be {shape}, not {follows!r}")
+        leader, how = follows
+        if callable(how):
+            leaders = [leader] if isinstance(leader, str) else leader
+            if not isinstance(leaders, (list, tuple)) or not leaders or not all(isinstance(n, str) for n in leaders):
+                raise ValueError(f"{where}: follows must be {shape}, the leaders by name, not {follows!r}")
+            if len(leaders) > max(TABLE_SAMPLES):
+                raise ValueError(f"{where}: a function follows at most {max(TABLE_SAMPLES)} joints, not {len(leaders)}")
+            twice = next((n for n in leaders if leaders.count(n) > 1), None)
+            if twice is not None:
+                raise ValueError(f"{where} follows {twice!r} twice")
+            # check_mechanism turns the function into the table, once the leaders are known
+            follows = {"joint": leaders[0], "ratio": None, "joints": list(leaders), "function": how}
+        else:
+            if not isinstance(leader, str):
+                raise ValueError(f"{where}: follows names its leader by name, not {leader!r}")
+            follows = {"joint": leader, "ratio": _number(how, f"{where}: the follows ratio")}
 
     return {
         "name": name,
@@ -227,7 +263,7 @@ def _joint(joint) -> dict:
         "at": at,
         "limits": [lo, hi],
         "limit_notes": notes,
-        "parts": _globs(joint.parts, f"{where}: parts"),
+        "parts": _globs(joint.parts, f"{where}: parts", may_be_empty=True),  # check_mechanism: only a parent
         "follows": follows,
         "drag_with": _optional_text(joint.drag_with, f"{where}: drag_with"),
         "drag_as": _optional_text(joint.drag_as, f"{where}: drag_as"),
@@ -254,6 +290,35 @@ def _values(values, joints, where) -> dict[str, float]:
             raise ValueError(f"{where}: {name}={value:g} is outside its limits ({lo:g}, {hi:g})")
         out[name] = value
     return out
+
+
+def _tabulate(entry, joints) -> None:
+    """Replace a follower's function by its table over the leaders' limits (`axes`, `values`)."""
+    follows = entry["follows"]
+    function = follows.pop("function")
+    leaders = [joints[name] for name in follows["joints"]]
+    where = f"joint {entry['name']!r}"
+
+    def at(*values) -> float:
+        given = ", ".join(f"{leader['name']}={value:g}" for leader, value in zip(leaders, values))
+        try:
+            value = function(*values)
+        except Exception as error:
+            raise ValueError(f"{where}: its function failed at {given}: {error!r}") from error
+        if hasattr(value, "__float__") and not isinstance(value, (bool, str, bytes)):
+            value = float(value)  # a NumPy scalar
+        return _number(value, f"{where}: its function must give a finite number at {given}; it")
+
+    built = at(*(leader["at"] for leader in leaders))
+    if abs(built - entry["at"]) > AS_BUILT_TOLERANCE:
+        given = ", ".join(f"{leader['name']}={leader['at']:g}" for leader in leaders)
+        raise ValueError(f"{where}: its function gives {built:g} as built ({given}), not at={entry['at']:g}")
+    samples = TABLE_SAMPLES[len(leaders)]
+    axes = [[lo, hi, 1 if lo == hi else samples] for lo, hi in (leader["limits"] for leader in leaders)]
+    grids = [[lo + (hi - lo) * i / max(n - 1, 1) for i in range(n)] for lo, hi, n in axes]
+    follows["axes"] = axes
+    # The first leader is the slow index. Six decimals: a nanometre, and a shorter message.
+    follows["values"] = [round(at(*point), 6) for point in itertools.product(*grids)]
 
 
 def check_mechanism(joints, poses=None, pose=None, pose_dependent=None) -> dict | None:
@@ -287,10 +352,10 @@ def check_mechanism(joints, poses=None, pose=None, pose_dependent=None) -> dict 
         if entry["parent"] is not None and entry["parent"] not in by_name:
             raise ValueError(f"{where}: there is no parent joint {entry['parent']!r}")
         follows = entry["follows"]
-        if follows is not None:
-            leader = by_name.get(follows["joint"])
+        for name in [] if follows is None else follows.get("joints", [follows["joint"]]):
+            leader = by_name.get(name)
             if leader is None:
-                raise ValueError(f"{where}: there is no joint {follows['joint']!r} to follow")
+                raise ValueError(f"{where}: there is no joint {name!r} to follow")
             if leader is entry:
                 raise ValueError(f"{where} cannot follow itself")
             # One step only, so the page derives a follower from a slider
@@ -324,6 +389,14 @@ def check_mechanism(joints, poses=None, pose=None, pose_dependent=None) -> dict 
         cross = (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
         if math.sqrt(sum(v * v for v in cross)) < 1e-6:
             raise ValueError(f"{where}: drag_with needs an axis not parallel to {partner_name!r}'s")
+    for entry in entries:
+        if entry["follows"] is not None and "function" in entry["follows"]:
+            _tabulate(entry, by_name)
+    # A joint without parts only carries the joints that hang on it
+    parents = {entry["parent"] for entry in entries}
+    for entry in entries:
+        if not entry["parts"] and entry["name"] not in parents:
+            raise ValueError(f"joint {entry['name']!r} has no parts and is no joint's parent: it would move nothing")
     for entry in entries:
         chain = [entry["name"]]
         parent = entry["parent"]
