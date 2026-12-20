@@ -86,8 +86,7 @@ def show_view(port):
         drawings=[Drawing(PLANE, lever_arm)],
         caption="lever arm of the head's weight about the pitch axis",
         # Cut at y = 0, keeping y > 0: the clip slider counts from the box's
-        # centre, which is at y = 0 for this model.
-        tab="clip",  # the cut applies while the Clip tab is open
+        # centre, which is at y = 0 for this model. The cut holds on any tab.
         clip_normal_0=[0, 1, 0],
         clip_slider_0=0,
         clip_object_colors=True,
