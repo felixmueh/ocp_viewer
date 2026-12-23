@@ -129,8 +129,10 @@ limitations under the License.
                 // A new model ends the loop (its groups are gone): the next
                 // one loops again while the moves are animated. The diff and
                 // the `tabs` message that says its moves come in either order.
-                render(...args) {
-                    super.render(...args);
+                // The mouse control is the page's setting: a kept tab's model
+                // carries the one of the viewer that took its show.
+                render(shapes, renderOptions, viewerOptions) {
+                    super.render(shapes, renderOptions, { ...viewerOptions, control: settings.control });
                     if (moves !== null) playMoves();
                 }
 
