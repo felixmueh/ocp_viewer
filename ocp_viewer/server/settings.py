@@ -91,7 +91,8 @@ DEFAULTS = {
     "no_tools": False,
     "tree_width": 240,
     "theme": "browser",
-    "control": "trackball",
+    # "turntable" is the fork's: up stays upright in a rotate drag, as in most CAD programs.
+    "control": "turntable",
     "modifier_keys": dict(DEFAULT_MODIFIER_KEYS),
     "new_tree_behavior": True,
     "pan_speed": 1,

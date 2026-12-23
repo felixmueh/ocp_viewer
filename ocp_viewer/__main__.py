@@ -147,7 +147,7 @@ def track_param(ctx, param, value):
     "--control",
     type=click.STRING,
     default=None,
-    help=f"Use control mode 'orbit' or 'trackball' (default: {DEFAULTS['control']!r})",
+    help=f"Use control mode 'turntable', 'orbit' or 'trackball' (default: {DEFAULTS['control']!r})",
     callback=track_param,
 )
 @click.option(
