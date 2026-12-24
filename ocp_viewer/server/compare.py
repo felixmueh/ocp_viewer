@@ -51,6 +51,12 @@ split's sides by itself, from the `tabs` message, without a new scene; the
 overlay is composed again, with B solid and A's edges over it, and the diff
 drawn again from the same booleans, its cuts' colours the other way round.
 
+The joints: in the modes that compose the versions' models (all but the diff,
+whose booleans are of the versions as built), the composed model carries the
+sides' joints as one set of sliders (`_joints_together`), so one slider moves
+the joint of that name on every side, and two versions are compared in any
+pose, not only as built. The pose is A's tab's, before and after compare too.
+
 The camera: entering side by side fits the view to the row, and leaving it
 restores the page's camera from before. The other modes keep the camera
 (`Mode.keeps_camera`), as stepping versions does, and so does everything that
@@ -648,10 +654,11 @@ def side_by_side(messages, labels):
     for before, box, offset in zip(boxes, boxes[1:], offsets):
         offsets.append(before["xmax"] + offset + gap - box["xmin"])
 
-    merged = _merge(messages, labels, offsets)
+    merged, new_ids = _merge(messages, labels, offsets)
     annotations = {"labels": []}
     for position, (message, box, offset, label) in enumerate(zip(messages, boxes, offsets, labels)):
-        _move_annotations(message["data"]["shapes"].get("annotations"), offset, annotations, first=position == 0)
+        source = _riding_on(message["data"]["shapes"].get("annotations"), new_ids[position])
+        _move_annotations(source, offset, annotations, first=position == 0)
         annotations["labels"].append(
             {
                 "at": [offset + (box["xmin"] + box["xmax"]) / 2, (box["ymin"] + box["ymax"]) / 2, box["zmax"]],
@@ -689,10 +696,10 @@ def _at_one_place(messages, labels):
     (sockets._compare sends the scene with KEEP); a page that opens later
     gets a reset, as for any kept show.
     """
-    merged = _merge(messages, labels, [0.0] * len(messages))
+    merged, new_ids = _merge(messages, labels, [0.0] * len(messages))
     a_annotations = messages[0]["data"]["shapes"].get("annotations")
     if a_annotations:
-        merged["data"]["shapes"]["annotations"] = a_annotations
+        merged["data"]["shapes"]["annotations"] = _riding_on(a_annotations, new_ids[0])
     merged["config"]["resetCamera"] = "keep"
     return merged
 
@@ -758,7 +765,8 @@ def _states(node, into=None):
 
 
 def _merge(messages, labels, offsets):
-    """One model message whose groups are the models of `messages`, each moved along X by its offset.
+    """One model message whose groups are the models of `messages`, each moved along X by its offset; and per
+    model, {the id a node had: its id in the merged model}.
 
     Each group is named by its side's label and its ids rebased under
     `group_path(label)`, so two versions with the same part names stay apart
@@ -766,16 +774,25 @@ def _merge(messages, labels, offsets):
     group's references move past the instances before it. The bounding box
     covers every group where it is. The rest of the message, config included,
     is the first model's, without annotations.
+
+    The root names A's tab (`scene`, `project`), as A's own model does: the
+    page's Joints panel keeps a pose per tab, and the comparison is drawn in
+    A's. Its `mechanism` is the sides' joints together.
     """
     boxes = [_box(message) for message in messages]
     instances = []
     groups = []
+    new_ids = []
+    mechanisms = []
     for message, offset, label in zip(messages, offsets, labels):
         data = message["data"]
         group = copy.deepcopy(data["shapes"])
         path = group_path(label)
-        _rebase(group, path, len(instances))
-        for key in ("version", "scene", "project", "new_version", "annotations", "bb"):
+        renamed = {}
+        _rebase(group, path, len(instances), renamed)
+        new_ids.append(renamed)
+        mechanisms.append(_side_mechanism(group.get("mechanism"), label, renamed, offset))
+        for key in ("version", "scene", "project", "new_version", "annotations", "bb", "mechanism"):
             group.pop(key, None)
         group["name"] = path.rsplit("/", 1)[1]
         group["loc"] = [[offset, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]]
@@ -802,8 +819,118 @@ def _merge(messages, labels, offsets):
             },
         },
     }
+    for key in ("scene", "project"):
+        if key in first["data"]["shapes"]:
+            shapes[key] = first["data"]["shapes"][key]
+    mechanism = _joints_together(mechanisms)
+    if mechanism is not None:
+        shapes["mechanism"] = mechanism
     config = dict(first.get("config", {}))
-    return {**first, "data": {**first["data"], "instances": instances, "shapes": shapes}, "config": config}
+    merged = {**first, "data": {**first["data"], "instances": instances, "shapes": shapes}, "config": config}
+    return merged, new_ids
+
+
+# ==============================================================================
+# Joints: one set of sliders for every side
+# ==============================================================================
+
+
+def _side_mechanism(mechanism, label, new_ids, offset):
+    """One side's `mechanism` (mechanism.py) for the merged model, or an empty one for a side without.
+
+    Its parts by their new ids, and the points its joints turn about moved
+    along X with the side; an axis is a direction, which a shift leaves.
+    `letter` and `path` say which side it is, for the page.
+    """
+    mechanism = mechanism or {}
+
+    def parts(paths):
+        return [new_ids.get(path, path) for path in paths or []]
+
+    return {
+        "choices": [],
+        "poses": [],
+        "pose": None,
+        **mechanism,
+        # Side.label starts with the side's letter.
+        "letter": label.split(" ", 1)[0],
+        "path": group_path(label),
+        "joints": [
+            {
+                **joint,
+                "parts": parts(joint["parts"]),
+                "origin": None if joint["origin"] is None else _moved(joint["origin"], offset),
+            }
+            for joint in mechanism.get("joints") or []
+        ],
+        "pose_dependent": parts(mechanism.get("pose_dependent")),
+    }
+
+
+def _joints_together(sides):
+    """The merged model's `mechanism`: the joints of all `sides`, one slider per name; None when no side has any.
+
+    What the page draws its sliders from is a mechanism like any other: A's,
+    with the joints only another side has after A's own. A's configurations,
+    `pose` and choices stand for all, as the page keeps the pose in A's tab.
+    What moves is in `sides`: every side is posed by its own joints (axes,
+    `at`, followers and parts may all differ between versions) at the values
+    the sliders say.
+
+    A follower only another side has is left out: it still moves its parts, but
+    there is nothing to set, and a model may have dozens (a spring's coils),
+    which would push the configurations off the panel.
+
+    A joint with other limits on another side gets a slider over both ranges,
+    and each side stops at its own limit: that one version reaches further
+    is what a comparison should show. A joint of another kind than the one
+    with its name before it (degrees against mm) is not that joint; its side
+    keeps it at its `at` by limits without a range.
+
+    TODO: the other sides' configurations are not offered (they are named and
+    saved per tab, and the panel shows A's tab).
+    """
+    first = sides[0]
+    shown = {joint["name"] for side in sides for joint in side["joints"] if side is first or joint["follows"] is None}
+    together = {}
+    for side in sides:
+        parents = {joint["name"]: joint["parent"] for joint in side["joints"]}
+        for joint in side["joints"]:
+            if joint["name"] not in shown:
+                continue
+            shared = together.get(joint["name"])
+            if shared is None:
+                # Listed under the nearest joint up its chain that is shown.
+                parent = joint["parent"]
+                while parent is not None and parent not in shown:
+                    parent = parents[parent]
+                together[joint["name"]] = {**joint, "parent": parent}
+            elif shared["kind"] != joint["kind"]:
+                joint["limits"] = [joint["at"], joint["at"]]
+            elif shared["follows"] is None and joint["follows"] is None:
+                _widen(shared, joint)
+    if not together and not first["choices"]:
+        return None
+    return {
+        "joints": list(together.values()),
+        "poses": first["poses"],
+        "pose_dependent": [path for side in sides for path in side["pose_dependent"]],
+        "pose": first["pose"],
+        "choices": first["choices"],
+        "sides": sides,
+    }
+
+
+def _widen(shared, joint):
+    """Widen the slider `shared` over the limits of `joint`, each end with the note of the limit it is."""
+    limits = list(shared["limits"])
+    notes = list(shared.get("limit_notes") or [None, None])
+    for end, further in ((0, joint["limits"][0] < limits[0]), (1, joint["limits"][1] > limits[1])):
+        if further:
+            limits[end] = joint["limits"][end]
+            notes[end] = (joint.get("limit_notes") or [None, None])[end]
+    shared["limits"] = limits
+    shared["limit_notes"] = None if notes == [None, None] else notes
 
 
 def _box(message):
@@ -812,21 +939,25 @@ def _box(message):
     return {key: float(box.get(key, 0.0)) for key in ("xmin", "xmax", "ymin", "ymax", "zmin", "zmax")}
 
 
-def _rebase(node, new_id, ref_offset):
+def _rebase(node, new_id, ref_offset, renamed=None):
     """Give `node` and its parts ids under `new_id`, and point their shapes past the instances before them.
 
     The renderer's tree finds a part by its id, a path of the names down to
     it, so two sides with the same part names need ids of their own; and the
     instances of all sides are one list, so a reference moves by the count of
-    the sides' instances before it.
+    the sides' instances before it. `renamed`, a dict, collects {old id: new
+    id}, for what names parts by them (joints, annotations).
     """
+    renamed = {} if renamed is None else renamed
     old_id = node.get("id", "")
+    renamed[old_id] = new_id
     for part in node.get("parts") or []:
         part_id = part.get("id", "")
         part_new = new_id + part_id[len(old_id) :] if part_id.startswith(old_id) else f"{new_id}/{part.get('name')}"
         if "parts" in part:
-            _rebase(part, part_new, ref_offset)
+            _rebase(part, part_new, ref_offset, renamed)
             continue
+        renamed[part_id] = part_new
         part["id"] = part_new
         shape = part.get("shape")
         if isinstance(shape, dict) and isinstance(shape.get("ref"), int):
@@ -842,6 +973,28 @@ def _move_leaves(model, offset):
             continue
         position, rotation = part.get("loc") or ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0])
         part["loc"] = [[position[0] + offset, *position[1:]], rotation]
+
+
+def _riding_on(annotations, new_ids):
+    """A side's annotations with the parts they ride on (`on=`) named by their ids in the merged model.
+
+    One names its part by the part's id: a `group`, or a dimension's two
+    `groups`. Under the old id it would name nothing and stay put when a
+    joint moves the part.
+    """
+
+    def renamed(entry):
+        changes = {}
+        if entry.get("group") is not None:
+            changes["group"] = new_ids.get(entry["group"], entry["group"])
+        if entry.get("groups") is not None:
+            changes["groups"] = [new_ids.get(group, group) for group in entry["groups"]]
+        return {**entry, **changes}
+
+    return {
+        key: [renamed(entry) for entry in value] if isinstance(value, list) else value
+        for key, value in (annotations or {}).items()
+    }
 
 
 def _move_annotations(source, offset, into, first):

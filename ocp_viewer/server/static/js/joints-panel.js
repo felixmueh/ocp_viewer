@@ -61,6 +61,16 @@
  * The name is then held until the next `tabs` message (screenshots wait
  * meanwhile, `whenSettled`), and dropped with a notice if it is still unknown.
  *
+ * **A comparison** (server/compare.py `_joints_together`) is one model with
+ * several versions in it, and its `mechanism` has `sides`: each version's own
+ * mechanism. The sliders are one per joint name; the model is posed side by
+ * side, each by its own joints at the sliders' values and stopping at its own
+ * limits, so versions whose axes, `at` or limits differ are still seen at the
+ * same angles. The pose is that of A's tab, which is what the panel shows,
+ * saves to and reports: the comparison opens at it, and leaving keeps what
+ * was moved there. What the server is told is A's joints only, within A's
+ * limits, since the script that reads it knows no others.
+ *
  * **The lock** (ticket 05). Locked, the default, the view behaves as without
  * joints: clicks pick and select. Unlocked (the header's button, or J), a
  * click on a jointed part selects its joint, whose small handle then shows,
@@ -189,6 +199,30 @@ export function placementOf(mechanism, values) {
         for (const path of joint.parts) for (const move of chain) moves.push({ path, ...move });
     }
     return moves;
+}
+
+/**
+ * The mechanisms that pose the model: a comparison's sides, A first (one
+ * without joints has an empty list), or the mechanism itself.
+ */
+export function sidesOf(mechanism) {
+    return mechanism.sides ?? [mechanism];
+}
+
+/**
+ * Every joint's value for the panel, as `jointValues`; in a comparison a
+ * follower shows the value it has on the first side that has it. The sliders
+ * reach over every side's limits, so its leader may be past that side's.
+ */
+export function shownValues(mechanism, given) {
+    const values = jointValues(mechanism, given);
+    if (mechanism.sides === undefined) return values;
+    const followers = new Set(mechanism.joints.filter((joint) => joint.follows !== null).map((joint) => joint.name));
+    for (const side of mechanism.sides) {
+        const own = jointValues(side, values);
+        for (const joint of side.joints) if (followers.delete(joint.name)) values[joint.name] = own[joint.name];
+    }
+    return values;
 }
 
 /** Whether every joint is at its `at`. */
@@ -355,8 +389,8 @@ export function createJointsPanel({ element, send, getViewer }) {
     // Why the renderer holds the poses back (explode, the model's animation,
     // the compare moves loop); the sliders are greyed meanwhile.
     let pausedBy = null;
-    // Whether the pose-dependent parts are ghosted now (off the as-built pose).
-    let ghosted = false;
+    // The pose-dependent parts ghosted now, by path (their model is off the as-built pose).
+    let ghosted = new Set();
     // A line under the panel saying what the page refused or could not do.
     let notice = null;
     let collapsed = false;
@@ -375,6 +409,9 @@ export function createJointsPanel({ element, send, getViewer }) {
     // The joint selected in the view (its handle shows), marked in its row;
     // a click on a row's name selects it there too.
     let selectedJoint = null;
+    // The joints handed to the renderer, by the name it knows them under:
+    // {side, joint}. In a comparison that name carries the side's letter.
+    let gizmoJoints = new Map();
 
     // --------------------------------------------------------------------------
     // Configurations
@@ -398,9 +435,19 @@ export function createJointsPanel({ element, send, getViewer }) {
         return choices().filter((choice) => chosen[choice.name] !== choice.at);
     }
 
-    /** Whether the model is drawn as built: every joint at its `at`, every choice too. */
-    function asBuilt() {
-        return isAsBuilt(mechanism, values) && waitingChoices().length === 0;
+    /** The mechanism of the tab the panel belongs to: in a comparison A's, without the other sides' joints. */
+    function own() {
+        return sidesOf(mechanism)[0];
+    }
+
+    /** Where the joints of `side` are: at the sliders' values, within its own limits. */
+    function valuesOn(side) {
+        return jointValues(side, values);
+    }
+
+    /** Whether `side` is drawn as built: every joint at its `at`, and for the tab's own model every choice too. */
+    function asBuilt(side) {
+        return isAsBuilt(side, valuesOn(side)) && (side !== own() || waitingChoices().length === 0);
     }
 
     /**
@@ -482,15 +529,23 @@ export function createJointsPanel({ element, send, getViewer }) {
      * Cheap enough for every slider input and every frame of a glide.
      */
     function pose(given) {
-        values = jointValues(mechanism, given);
+        values = shownValues(mechanism, given);
         for (const joint of leaders()) held[joint.name] = values[joint.name];
         const viewer = getViewer();
-        if (typeof viewer?.setGroupPoses === "function") viewer.setGroupPoses(placementOf(mechanism, values));
-        // Annotations that change with a joint (a label's text, a plot's
-        // cursor) read every joint's value, followers' too.
-        viewer?.setAnnotationValues?.(values);
-        showGizmos();
-        ghost(!asBuilt());
+        const draw = () => {
+            if (typeof viewer?.setGroupPoses === "function") {
+                viewer.setGroupPoses(sidesOf(mechanism).flatMap((side) => placementOf(side, valuesOn(side))));
+            }
+            // Annotations that change with a joint (a label's text, a plot's
+            // cursor) read every joint's value, followers' too.
+            viewer?.setAnnotationValues?.(values);
+            showGizmos();
+            ghost();
+        };
+        // Each of these paints the scene, tens of milliseconds for a large
+        // assembly and more for a comparison of two: once is enough.
+        if (typeof viewer?.batchUpdates === "function") viewer.batchUpdates(draw);
+        else draw();
         scheduleCheck();
         update();
     }
@@ -499,10 +554,15 @@ export function createJointsPanel({ element, send, getViewer }) {
     // Choices, and the pose the server is told
     // --------------------------------------------------------------------------
 
-    /** The pose as the server is sent it: the leaders' values as held (not rounded), and every choice's option. */
+    /**
+     * The pose as the server is sent it: the values of the tab's own leaders
+     * as held (not rounded), and every choice's option.
+     */
     function poseNow() {
+        const at = valuesOn(own());
+        const mine = own().joints.filter((joint) => joint.follows === null);
         return {
-            values: Object.fromEntries(leaders().map((joint) => [joint.name, values[joint.name]])),
+            values: Object.fromEntries(mine.map((joint) => [joint.name, at[joint.name]])),
             choices: Object.fromEntries(choices().map((choice) => [choice.name, chosen[choice.name]]))
         };
     }
@@ -534,7 +594,7 @@ export function createJointsPanel({ element, send, getViewer }) {
     /** Set the options `picked` (by choice name), and what follows on screen: the rows, the ghosting. */
     function pick(picked) {
         chosen = { ...chosen, ...picked };
-        ghost(!asBuilt());
+        ghost();
         render();
     }
 
@@ -550,24 +610,22 @@ export function createJointsPanel({ element, send, getViewer }) {
     /**
      * Ghost the pose-dependent parts (cables, springs) while the pose is not
      * as built, in the context menu's ghost look: they are drawn as modelled,
-     * which is right only as built.
+     * which is right only as built. Each side of a comparison by itself: one
+     * may be as built where the other, built for another pose, is not.
      *
      * TODO: three-cad-viewer has no public ghost call yet; `_ghost` and
      * `_makeOpaque` are the context menu's own, guarded in case they go.
      */
-    function ghost(wanted) {
+    function ghost() {
         const viewer = getViewer();
-        const paths = mechanism?.pose_dependent ?? [];
-        if (wanted === ghosted || viewer === null || paths.length === 0) return;
-        if (typeof viewer._ghost !== "function" || typeof viewer._makeOpaque !== "function") return;
-        ghosted = wanted;
+        if (typeof viewer?._ghost !== "function" || typeof viewer._makeOpaque !== "function") return;
+        const wanted = new Set(sidesOf(mechanism).flatMap((side) => (asBuilt(side) ? [] : (side.pose_dependent ?? []))));
         // With the toolbar's transparency on, every part is see-through
         // anyway, and making these opaque would go against it.
         const transparent = viewer.getTransparent?.() === true;
-        for (const path of paths) {
-            if (wanted) viewer._ghost(path, false);
-            else if (!transparent) viewer._makeOpaque(path);
-        }
+        for (const path of wanted) if (!ghosted.has(path)) viewer._ghost(path, false);
+        for (const path of ghosted) if (!wanted.has(path) && !transparent) viewer._makeOpaque(path);
+        ghosted = wanted;
     }
 
     function stopGlide() {
@@ -637,15 +695,16 @@ export function createJointsPanel({ element, send, getViewer }) {
             render();
         },
         onDrag(name, value) {
-            const joint = mechanism?.joints.find((entry) => entry.name === name);
-            if (joint === undefined) return;
+            const dragged = mechanism === null ? undefined : gizmoJoints.get(name);
+            if (dragged === undefined) return;
+            const { side, joint } = dragged;
             if (joint.follows === null) return userSets(joint, value);
             // A follower's part: drive its leader so that the follower lands
             // on `value` (follower − at = ratio × (leader − leader's at)). A
             // follower by a function has no one leader to turn: its part
             // drives nothing.
-            const leader = mechanism.joints.find((entry) => entry.name === joint.follows.joint);
-            if (leader === undefined || !joint.follows.ratio) return;
+            const leader = side.joints.find((entry) => entry.name === joint.follows.joint);
+            if (leader === undefined || !joint.follows.ratio || !onSlider(leader)) return;
             userSets(leader, leader.at + (value - joint.at) / joint.follows.ratio);
         },
         onDragEnd(name, cancelled) {
@@ -659,7 +718,7 @@ export function createJointsPanel({ element, send, getViewer }) {
             report();
         },
         onSelect(name) {
-            selectedJoint = name;
+            selectedJoint = gizmoJoints.get(name)?.joint.name ?? null;
             markSelected();
         }
     };
@@ -676,14 +735,49 @@ export function createJointsPanel({ element, send, getViewer }) {
         const viewer = getViewer();
         if (!unlocked || typeof viewer?.selectJointGizmo !== "function") return;
         const name = joint.follows === null ? joint.name : joint.follows.joint;
-        viewer.selectJointGizmo(name === selectedJoint ? null : name);
+        // In a comparison the handle on the first side that has the joint.
+        const [gizmo] = [...gizmoJoints].find(([, entry]) => entry.joint.name === name) ?? [null];
+        viewer.selectJointGizmo(name === selectedJoint ? null : gizmo);
+    }
+
+    /**
+     * Whether a side's joint goes with the sliders. In a comparison one of
+     * another kind (degrees against mm) than the joint shown under its name
+     * does not: the server keeps it as built.
+     */
+    function onSlider(joint) {
+        const shown = mechanism.joints.find((entry) => entry.name === joint.name);
+        return shown === undefined || shown.kind === joint.kind;
+    }
+
+    /**
+     * Every side's joints as drawn now (`jointGizmos`), and what each is, in
+     * `gizmoJoints`. The renderer tells joints apart by name and writes the
+     * name on the handle, so in a comparison it carries the side's letter:
+     * `yaw (B)`.
+     */
+    function gizmos() {
+        gizmoJoints = new Map();
+        const all = [];
+        for (const side of sidesOf(mechanism)) {
+            const named = (name) => (mechanism.sides === undefined ? name : `${name} (${side.letter})`);
+            jointGizmos(side, valuesOn(side)).forEach((gizmo, i) => {
+                const joint = side.joints[i];
+                if (!onSlider(joint)) return;
+                const renamed = { ...gizmo, name: named(gizmo.name) };
+                for (const key of ["leader", "dragWith", "dragAs"]) if (gizmo[key]) renamed[key] = named(gizmo[key]);
+                gizmoJoints.set(renamed.name, { side, joint });
+                all.push(renamed);
+            });
+        }
+        return all;
     }
 
     /** Hand the renderer the joints as drawn now, while unlocked; nothing to do while locked. */
     function showGizmos() {
         const viewer = getViewer();
         if (!unlocked || mechanism === null || typeof viewer?.setJointGizmos !== "function") return;
-        viewer.setJointGizmos(jointGizmos(mechanism, values), dragCallbacks);
+        viewer.setJointGizmos(gizmos(), dragCallbacks);
     }
 
     function setUnlocked(flag) {
@@ -740,7 +834,10 @@ export function createJointsPanel({ element, send, getViewer }) {
         if (mechanism === null || typeof viewer?.checkCollisions !== "function") return;
         // Pose-dependent parts are drawn as built, so they would collide with
         // whatever moves through them: never part of the check.
-        pairs = viewer.checkCollisions({ ignore: mechanism.pose_dependent ?? [] });
+        // A comparison's sides overlap by design, so only parts of one side
+        // are checked against each other.
+        const apart = (mechanism.sides ?? []).map((side) => side.path);
+        pairs = viewer.checkCollisions({ ignore: mechanism.pose_dependent ?? [], apart });
         renderPairs();
     }
 
@@ -788,7 +885,7 @@ export function createJointsPanel({ element, send, getViewer }) {
         if (why !== null) return say(why);
         // Rounded as the panel shows them, so what is saved is what Felix read.
         const saved = {};
-        for (const joint of leaders()) saved[joint.name] = Number(values[joint.name].toFixed(2));
+        for (const [joint, value] of Object.entries(poseNow().values)) saved[joint] = Number(value.toFixed(2));
         send({ command: "tab", text: { action: "save_pose", id: tabId, name, values: saved, choices: { ...chosen }, note: null } });
         editing = null;
         say(null);
@@ -861,6 +958,24 @@ export function createJointsPanel({ element, send, getViewer }) {
         pose({ ...values, [joint.name]: value });
     }
 
+    /** In a comparison, where the sides differ on a joint: who has it, and whose limits are narrower. */
+    function sidesHints(joint) {
+        if (mechanism.sides === undefined) return [];
+        const theirs = mechanism.sides.map((side) => [side.letter, side.joints.find((entry) => entry.name === joint.name)]);
+        const same = theirs.filter(([, entry]) => entry !== undefined && onSlider(entry));
+        const hints = [];
+        for (const [letter, entry] of theirs) {
+            if (entry === undefined) hints.push(`${letter} has no such joint`);
+            else if (!onSlider(entry)) hints.push(`${letter}'s is another kind of joint: it stays as built`);
+        }
+        const ranges = same.map(([, entry]) => entry.limits.map((limit) => formatValue(limit) + unit(entry)).join(" to "));
+        if (new Set(ranges).size > 1) {
+            const list = same.map(([letter], i) => `${letter} ${ranges[i]}`).join(", ");
+            hints.push(`${list}: each stops at its own limit`);
+        }
+        return hints;
+    }
+
     function jointRow(joint, depth) {
         const row = make("div", "ocp-joint");
         row.style.paddingLeft = `${depth * 14}px`;
@@ -870,7 +985,8 @@ export function createJointsPanel({ element, send, getViewer }) {
         // own, over its slider: names that differ only at their end
         // (`capstan_motor_dx`, `_dz`) must stay readable
         name.classList.toggle("ocp-joint-name-long", joint.name.length > LONGEST_NAME_BESIDE_SLIDER);
-        if (joint.note) name.title = joint.note;
+        const hint = [joint.note, ...sidesHints(joint)].filter(Boolean).join("\n");
+        if (hint !== "") name.title = hint;
         name.addEventListener("click", () => selectFromRow(joint));
         row.classList.toggle("ocp-joint-selected", unlocked && joint.name === selectedJoint);
         line.append(name);
@@ -1017,9 +1133,11 @@ export function createJointsPanel({ element, send, getViewer }) {
         list.replaceChildren();
         const leaf = (path) => path.split("/").pop();
         for (const pair of pairs) {
+            const side = mechanism?.sides?.find((entry) => pair[0].startsWith(entry.path + "/"));
+            const where = side === undefined ? "" : `${side.letter}: `;
             const item = make("li");
             item.append(
-                button("ocp-joints-pair", `${leaf(pair[0])} \u00d7 ${leaf(pair[1])}`, `${pair[0]} \u00d7 ${pair[1]}: click to show only these two`, () =>
+                button("ocp-joints-pair", `${where}${leaf(pair[0])} \u00d7 ${leaf(pair[1])}`, `${pair[0]} \u00d7 ${pair[1]}: click to show only these two`, () =>
                     isolate(pair)
                 )
             );
@@ -1081,9 +1199,11 @@ export function createJointsPanel({ element, send, getViewer }) {
             element.append(list);
         }
         if (jointed) renderJoints();
-        if (ghosted) {
-            const count = mechanism.pose_dependent.length;
-            element.append(make("div", "ocp-joints-hint", `${count} pose-dependent part${count === 1 ? "" : "s"} ghosted`));
+        if (ghosted.size > 0) {
+            const count = ghosted.size;
+            const hint = make("div", "ocp-joints-hint", `${count} pose-dependent part${count === 1 ? "" : "s"} ghosted`);
+            hint.dataset.count = String(count);
+            element.append(hint);
         }
         if (notice !== null) element.append(make("div", "ocp-joints-notice", notice));
         update();
@@ -1115,7 +1235,9 @@ export function createJointsPanel({ element, send, getViewer }) {
             const saveRow = make("div", "ocp-joints-save");
             saveRow.append(nameField("", (text) => saveCurrent(text)));
             element.append(saveRow);
-        } else {
+        } else if (own().joints.length > 0) {
+            // Not in a comparison where only the other side has joints: the
+            // tab would keep a configuration of nothing.
             element.append(
                 button("ocp-joints-save-button", "+ save current", "Save the pose as a configuration of this tab", () => {
                     editing = { mode: "save" };
@@ -1150,9 +1272,9 @@ export function createJointsPanel({ element, send, getViewer }) {
         }
         const current = currentConfiguration();
         for (const [entry, item] of configItems) item.classList.toggle("ocp-config-current", entry.name === current);
-        // The ghosting started or ended: the line that says so comes or goes.
+        // More or fewer parts are ghosted: the line that says so changes.
         const hint = element.querySelector(".ocp-joints-hint");
-        if (!collapsed && rows.size > 0 && (hint !== null) !== ghosted) render();
+        if (!collapsed && rows.size > 0 && Number(hint?.dataset.count ?? 0) !== ghosted.size) render();
     }
 
     // --------------------------------------------------------------------------
@@ -1179,7 +1301,7 @@ export function createJointsPanel({ element, send, getViewer }) {
         stopGlide();
         if (pending !== null) settle();
         // clear() took the groups, so their ghosting, tint and pairs, with it.
-        ghosted = false;
+        ghosted = new Set();
         pairs = [];
         editing = null;
         // And the joints' handle with its selection: none is selected now.
@@ -1316,7 +1438,7 @@ export function createJointsPanel({ element, send, getViewer }) {
     function agentSuffix() {
         if (mechanism === null) return "";
         let suffix = "";
-        if (!isAsBuilt(mechanism, values)) {
+        if (!sidesOf(mechanism).every((side) => isAsBuilt(side, valuesOn(side)))) {
             const named = currentConfiguration();
             const list = leaders()
                 .map((joint) => `${joint.name}=${formatValue(values[joint.name])}`)
@@ -1344,7 +1466,7 @@ export function createJointsPanel({ element, send, getViewer }) {
             current: mechanism === null ? null : currentConfiguration(),
             pending,
             pairs: pairs.map((pair) => [...pair]),
-            ghosted,
+            ghosted: ghosted.size > 0,
             pausedBy,
             playing,
             arrivals,

@@ -617,3 +617,138 @@ def test_swap_in_the_overlay_draws_b_solid_and_a_as_edges_keeping_the_camera(sta
 
         tab_action(page, "swap")
         assert leaves(next_scene(page))["B main 1/2"] == [("v1", [0, 1], "#0073ff")], "and back"
+
+
+# ==============================================================================
+# Joints: one set of sliders for both sides
+# ==============================================================================
+
+
+def joint(name, part, **changes):
+    """A joint's entry as `show(joints=)` sends it (mechanism.py), turning /Group/<part> about y through x = 5."""
+    entry = {
+        "name": name, "kind": "revolute", "parent": None, "axis": [0.0, 1.0, 0.0], "origin": [5.0, 0.0, 0.0],
+        "at": 0.0, "limits": [-60.0, 60.0], "limit_notes": None, "parts": [f"/Group/{part}"], "follows": None,
+        "drag_with": None, "drag_as": None, "note": None,
+    }  # fmt: skip
+    return {**entry, **changes}
+
+
+def jointed(name, joints, annotations=None, pose_dependent=(), poses=(), **kwargs):
+    message = model(name, **kwargs)
+    message["data"]["shapes"]["mechanism"] = {
+        "joints": joints, "poses": list(poses), "pose_dependent": list(pose_dependent), "pose": None, "choices": [],
+    }  # fmt: skip
+    if annotations is not None:
+        message["data"]["shapes"]["annotations"] = annotations
+    return message
+
+
+def compared(r, page, old, new, mode="side"):
+    """The composed model of `new` (A) and `old` (B), two versions of lamp/main, in `mode`."""
+    r.python("D", old)
+    r.python("D", new)
+    next_scene(page), next_scene(page)
+    tab_action(page, "compare", mode=mode)
+    return next_scene(page)["data"]["shapes"]
+
+
+A_PATH, B_PATH = "/compare/A main 2\u22152", "/compare/B main 1\u22152"
+
+
+def test_side_by_side_has_one_slider_per_joint_and_poses_each_side_by_its_own_joints(standalone):
+    r = standalone()
+    with r.browser() as page:
+        old = jointed("v1", [joint("pitch", "v1", at=20.0)], pose_dependent=["/Group/v1"])
+        new = jointed("v2", [joint("pitch", "v2")], poses=[{"name": "up", "values": {"pitch": 30}}], new_version=True)
+        shapes = compared(r, page, old, new)
+
+        assert (shapes["scene"], shapes["project"]) == ("main", "lamp"), "the page keeps the pose in A's tab"
+        mechanism = shapes["mechanism"]
+        assert [entry["name"] for entry in mechanism["joints"]] == ["pitch"]
+        assert [pose["name"] for pose in mechanism["poses"]] == ["up"], "A's configurations"
+        a, b = mechanism["sides"]
+        assert (a["letter"], a["path"], b["letter"], b["path"]) == ("A", A_PATH, "B", B_PATH)
+        assert a["joints"][0]["parts"] == [f"{A_PATH}/v2"]
+        assert b["joints"][0]["parts"] == [f"{B_PATH}/v1"]
+        assert a["joints"][0]["origin"] == [5.0, 0.0, 0.0]
+        assert b["joints"][0]["origin"] == [17.5, 0.0, 0.0], "B's axis stands where B does, 12.5 along the row"
+        assert b["joints"][0]["at"] == 20.0, "B is built at another angle, which the page poses it from"
+        assert mechanism["pose_dependent"] == b["pose_dependent"] == [f"{B_PATH}/v1"]
+        assert all("mechanism" not in group for group in shapes["parts"])
+
+
+def test_a_slider_covers_both_sides_limits_and_a_side_without_the_joint_has_none(standalone):
+    r = standalone()
+    with r.browser() as page:
+        old = jointed("v1", [
+            joint("yaw", "v1", limits=[-90.0, 30.0], limit_notes=["wrap", "arm"]),
+            joint("roll", "v1", parts=[], parent="yaw"),
+        ])  # fmt: skip
+        new = jointed("v2", [joint("yaw", "v2", limit_notes=["base", "stop"])], new_version=True)
+        mechanism = compared(r, page, old, new, mode="split")["mechanism"]
+
+        yaw, roll = mechanism["joints"]
+        assert (yaw["limits"], yaw["limit_notes"]) == ([-90.0, 60.0], ["wrap", "stop"])
+        assert roll["name"] == "roll", "a joint only B has gets its slider after A's"
+        a, b = mechanism["sides"]
+        assert [entry["limits"] for entry in a["joints"]] == [[-60.0, 60.0]], "each side stops at its own limit"
+        assert b["joints"][0]["limits"] == [-90.0, 30.0]
+        assert b["joints"][0]["origin"] == [5.0, 0.0, 0.0], "split draws both at one place"
+
+
+def test_a_follower_only_the_other_side_has_gets_no_row_and_still_moves(standalone):
+    r = standalone()
+    with r.browser() as page:
+        coil = {"joint": "arm", "ratio": 0.5}
+        old = jointed("v1", [
+            joint("tip", "v1", parent="coil"), joint("coil", "v1", parts=[], parent="arm", follows=coil), joint("arm", "v1", parts=[]),
+        ])  # fmt: skip
+        new = jointed("v2", [joint("arm", "v2")], new_version=True)
+        mechanism = compared(r, page, old, new)["mechanism"]
+        assert [(entry["name"], entry["parent"]) for entry in mechanism["joints"]] == [("arm", None), ("tip", "arm")]
+        assert [entry["name"] for entry in mechanism["sides"][1]["joints"]] == ["tip", "coil", "arm"]
+
+
+def test_a_joint_of_another_kind_on_the_other_side_stays_as_built(standalone):
+    r = standalone()
+    with r.browser() as page:
+        old = jointed("v1", [joint("lift", "v1", kind="prismatic", origin=None, at=3.0)])
+        new = jointed("v2", [joint("lift", "v2")], new_version=True)
+        mechanism = compared(r, page, old, new)["mechanism"]
+        assert mechanism["joints"][0]["kind"] == "revolute"
+        assert mechanism["joints"][0]["limits"] == [-60.0, 60.0]
+        assert mechanism["sides"][1]["joints"][0]["limits"] == [3.0, 3.0], "degrees do not become millimetres"
+
+
+def test_a_side_without_joints_stays_and_two_without_have_no_mechanism(standalone):
+    r = standalone()
+    with r.browser() as page:
+        shapes = compared(r, page, model("v1"), jointed("v2", [joint("pitch", "v2")], new_version=True))
+        assert [len(side["joints"]) for side in shapes["mechanism"]["sides"]] == [1, 0]
+    r = standalone()
+    with r.browser() as page:
+        assert "mechanism" not in compared(r, page, model("v1"), model("v2", new_version=True))
+
+
+@pytest.mark.parametrize("mode", ["side", "split"])
+def test_annotations_go_on_riding_on_their_parts_in_a_comparison(standalone, mode):
+    r = standalone()
+    with r.browser() as page:
+
+        def riding(name):
+            part = f"/Group/{name}"
+            return {
+                "labels": [{"at": [1.0, 0.0, 0.0], "text": name, "group": part}, {"at": [0.0, 0.0, 0.0], "text": "fixed"}],
+                "dims": [{"a": [0.0, 0.0, 0.0], "b": [1.0, 0.0, 0.0], "text": "1", "groups": [part, None]}],
+            }
+
+        old = jointed("v1", [joint("pitch", "v1")], annotations=riding("v1"))
+        new = jointed("v2", [joint("pitch", "v2")], annotations=riding("v2"), new_version=True)
+        annotations = compared(r, page, old, new, mode)["annotations"]
+        on = {label["text"]: label.get("group") for label in annotations["labels"]}
+        assert on["v2"] == f"{A_PATH}/v2" and on["fixed"] is None
+        assert annotations["dims"][0]["groups"] == [f"{A_PATH}/v2", None]
+        if mode == "side":
+            assert on["v1"] == f"{B_PATH}/v1"
+            assert annotations["dims"][1]["groups"] == [f"{B_PATH}/v1", None]
