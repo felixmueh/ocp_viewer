@@ -45,6 +45,10 @@
  * Right-click a tab for its menu: Copy name (`project: scene`, or a file
  * tab's path) and Copy for agent, one line that names the tab with its
  * version, how to show into it, and its `/go` link (server/pages.py).
+ *
+ * The machine switch (js/machines.js) sits at the right end of the project
+ * row, which is there for it even when no tabs are. On a page that shows
+ * another machine's viewer (`machine`), the title and Copy for agent say so.
  */
 
 // How long the page's own notice (what a Ctrl+click copied) stays.
@@ -59,18 +63,21 @@ export function tabName(tab) {
 /**
  * One line for a coding agent: the tab as the page title names it (with the
  * version on screen), how to reach it from Python, and the link that puts it
- * on screen. `origin` is the server's, as the page reached it.
+ * on screen. `origin` is the server's, as the page reached it; `machine` the
+ * one whose viewer holds the tab, null for the server's own.
  */
-export function tabReference(tab, origin) {
+export function tabReference(tab, origin, machine = null) {
+    const on = machine === null ? "" : ` on ${machine}`;
+    const there = machine === null ? {} : { machine };
     if (tab.path !== null) {
-        const link = `${origin}/go?${new URLSearchParams({ file: tab.path })}`;
-        return `viewer file tab "${tab.title}" | file ${tab.path} | ${link}`;
+        const link = `${origin}/go?${new URLSearchParams({ ...there, file: tab.path })}`;
+        return `viewer file tab "${tab.title}"${on} | file ${tab.path} | ${link}`;
     }
     const query = tab.project === null ? { tab: tab.label } : { project: tab.project, tab: tab.label };
     const project = tab.project === null ? "" : `project="${tab.project}", `;
     return (
-        `viewer tab "${tab.title}" | show(..., ${project}scene="${tab.label}")` +
-        ` | ${origin}/go?${new URLSearchParams(query)}`
+        `viewer tab "${tab.title}"${on} | show(..., ${project}scene="${tab.label}")` +
+        ` | ${origin}/go?${new URLSearchParams({ ...there, ...query })}`
     );
 }
 
@@ -104,9 +111,12 @@ function copyText(text) {
  * @param send     (message) => void, a `U` status message to the server
  * @param onResize () => void, called when the strip's height changed
  * @param onCopy   (tab) => void, a Ctrl+click on `tab` (an entry of the `tabs` message's `tabs`)
- * @returns {handle(message), say(text)}: takes a decoded `tabs` message; shows a notice for a few seconds
+ * @param machine  the machine whose viewer the page shows, null for the one that served it
+ * @param machines the machine switch's element, or null for none
+ * @returns {handle(message), say(text), fit()}: takes a decoded `tabs` message; shows a notice for a few seconds;
+ *   tells `onResize` of a new height after the machine switch changed
  */
-export function createTabStrip({ element, send, onResize, onCopy = () => {} }) {
+export function createTabStrip({ element, send, onResize, onCopy = () => {}, machine = null, machines = null }) {
     let lastHeight = element.offsetHeight;
     // The last `tabs` message, drawn again when the page's own notice comes
     // or goes (`say`), and that notice: what a Ctrl+click copied.
@@ -416,7 +426,7 @@ export function createTabStrip({ element, send, onResize, onCopy = () => {} }) {
             });
         menu.append(
             item("Copy for agent", "The tab, its version, how to show into it and its link", () =>
-                tabReference(tab, window.location.origin)
+                tabReference(tab, window.location.origin, machine)
             ),
             item("Copy name", tabName(tab), () => tabName(tab))
         );
@@ -456,8 +466,9 @@ export function createTabStrip({ element, send, onResize, onCopy = () => {} }) {
         const projects = message.projects ?? [];
         const current = projects.find((project) => project.active) ?? null;
 
-        // Top row: the projects. Hidden while there are no tabs at all.
-        if (projects.length > 0) {
+        // Top row: the projects, and the machine switch. Hidden while there
+        // are no tabs at all and no switch.
+        if (projects.length > 0 || machines !== null) {
             const projectRow = div("ocp-project-row");
             // "other" (id null) stays last: it is no drag and takes no drop
             // before itself; a drop after the last project is the end.
@@ -483,6 +494,7 @@ export function createTabStrip({ element, send, onResize, onCopy = () => {} }) {
                 }
                 projectRow.append(item);
             }
+            if (machines !== null) projectRow.append(machines);
             element.append(projectRow);
         }
 
@@ -542,12 +554,24 @@ export function createTabStrip({ element, send, onResize, onCopy = () => {} }) {
             )
         );
         element.append(tabRow);
-        document.title = message.title;
+        document.title = machine === null ? message.title : `${message.title} (on ${machine})`;
+        fit();
+    }
+
+    function fit() {
         if (element.offsetHeight !== lastHeight) {
             lastHeight = element.offsetHeight;
             onResize();
         }
     }
 
-    return { handle, say };
+    // The switch is there before the first `tabs` message, which never comes
+    // from a machine that does not answer.
+    if (machines !== null) {
+        const row = div("ocp-project-row");
+        row.append(machines);
+        element.append(row);
+    }
+
+    return { handle, say, fit };
 }

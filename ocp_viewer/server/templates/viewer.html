@@ -44,14 +44,23 @@ limitations under the License.
             import { createCompareBar, movesOf, splitOf } from "./static/js/compare-bar.js";
             import { createModelCache } from "./static/js/model-cache.js";
             import { createJointsPanel } from "./static/js/joints-panel.js";
+            import { createMachineSwitch } from "./static/js/machines.js";
 
             // The page is ocp-viewer-core's, the same one ocp_vscode's webview
             // builds. What is left here is how this host starts: the settings
             // are filled into this page by the server, and the channel to
             // Python is a websocket back to the server that served this page.
+            //
+            // `?machine=NAME` in the address shows the viewer on another
+            // machine (server/machines.py): this server serves the page and
+            // hands its messages on, so nothing else here differs. The
+            // machine switch opens such addresses; no placeholder, for a
+            // server started before there was one.
+            const machine = new URLSearchParams(location.search).get("machine");
             const comms = new Comms($ws_host, $ws_port, $max_retries, {
                 onMessage: (text) => receive(text),
-                onOpen: () => models.reset()
+                onOpen: () => models.reset(),
+                path: machine === null ? "/" : "/?" + new URLSearchParams({ machine })
             });
 
             function send(command, message) {
@@ -213,8 +222,16 @@ limitations under the License.
                 }
             });
 
+            // The machine switch at the right of the strip (js/machines.js),
+            // absent with the strip, by `?tabs=0`.
+            const machineSwitch =
+                tabsElement.style.display === "none"
+                    ? null
+                    : createMachineSwitch({ machine, dark, onChange: () => tabStrip.fit() });
             const tabStrip = createTabStrip({
                 element: tabsElement,
+                machine,
+                machines: machineSwitch?.element ?? null,
                 send: (message) => comms.sendStatus(message),
                 onResize: () => page.resize(),
                 onCopy: (tab) => copyFromTab(tab)
@@ -283,6 +300,9 @@ limitations under the License.
             // does not go back to that tab.
             let linkNotice = $link_notice;
             const address = new URL(location.href);
+            // With `&machine=` it is this page that goes to the tab, when
+            // that machine's tabs arrive (`followLink`).
+            let linkElsewhere = machine === null ? null : Object.fromEntries(address.searchParams);
             if (["project", "tab", "file"].some((key) => address.searchParams.has(key))) {
                 for (const key of ["project", "tab", "file"]) address.searchParams.delete(key);
                 history.replaceState(null, "", address);
@@ -299,7 +319,8 @@ limitations under the License.
             const joints = createJointsPanel({
                 element: jointsElement,
                 send: (message) => comms.sendStatus(message),
-                getViewer: () => pageViewer
+                getViewer: () => pageViewer,
+                machine
             });
             // For tests and the browser console: the viewer, the panel, and
             // a status message to the server as the page sends one.
@@ -309,9 +330,32 @@ limitations under the License.
                 send: (message) => comms.sendStatus(message)
             };
 
+            // The tab a link to another machine names, put on screen from
+            // that machine's first `tabs` message, open or lately closed.
+            function followLink(message) {
+                const { project = null, tab = null, file = null } = linkElsewhere;
+                linkElsewhere = null;
+                if (tab === null && file === null) return;
+                // A closed tab's entry has its project's label only.
+                const named = (entry) =>
+                    file !== null
+                        ? entry.path === file
+                        : entry.path === null &&
+                          entry.label === tab &&
+                          (entry.project_label ?? entry.project ?? "other") === (project ?? "other");
+                const go = (action, id) => comms.sendStatus({ command: "tab", text: { action, id } });
+                const open = message.tabs.find(named);
+                const closed = (message.closed ?? []).find(named);
+                if (open !== undefined) go("select", open.id);
+                else if (closed !== undefined) go("reopen", closed.id);
+                else if (file !== null) comms.sendStatus({ command: "tab", text: { action: "open", path: file } });
+                else message.notice ??= 'The viewer on ' + machine + ' has no tab "' + tab + '"';
+            }
+
             // The tab on screen, from the last `tabs` message, for Ctrl+click.
             let activeTabId = null;
             function handleTabs(message) {
+                if (linkElsewhere !== null) followLink(message);
                 activeTabId = message.active ?? null;
                 if (linkNotice !== null) {
                     message.notice ??= linkNotice;

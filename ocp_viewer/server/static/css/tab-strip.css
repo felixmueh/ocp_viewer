@@ -264,3 +264,66 @@
     text-overflow: ellipsis;
     color: var(--ocp-tab-error);
 }
+
+/* The machine switch (js/machines.js), at the right end of the project row */
+.ocp-machines {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    margin-left: auto;
+}
+
+#ocp_tabs .ocp-machine {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 8px 4px;
+    border-bottom: 2px solid transparent;
+    opacity: 0.75;
+}
+
+#ocp_tabs .ocp-machine:hover {
+    opacity: 1;
+    background: var(--ocp-tab-hover-bg);
+}
+
+#ocp_tabs .ocp-machine-shown,
+#ocp_tabs .ocp-machine-shown:hover {
+    opacity: 1;
+    font-weight: 600;
+    border-bottom-color: var(--ocp-tab-accent);
+    background: none;
+    cursor: default;
+}
+
+#ocp_tabs .ocp-machine-add {
+    padding: 3px 8px 4px;
+    opacity: 0.6;
+}
+
+#ocp_tabs .ocp-machine-add:hover {
+    opacity: 1;
+}
+
+/* Filled: its viewer answers. A ring: the machine does, or is being asked,
+   and no viewer has. Faint: the machine does not. */
+.ocp-machine-dot {
+    box-sizing: border-box;
+    width: 7px;
+    height: 7px;
+    border: 1.5px solid currentColor;
+    border-radius: 50%;
+}
+
+.ocp-machine-ready {
+    border-color: #2e9e4f;
+    background: #2e9e4f;
+}
+
+.ocp-machine-unreachable {
+    opacity: 0.35;
+}
+
+.ocp-machine-refused {
+    border-color: var(--ocp-tab-error);
+}

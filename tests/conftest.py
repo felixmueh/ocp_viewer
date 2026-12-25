@@ -22,6 +22,7 @@ import pytest
 from websockets.sync.client import connect
 
 from ocp_viewer.server import create_server
+from ocp_viewer.server import machines as machines_module
 from ocp_viewer.server import settings as settings_module
 from ocp_viewer.server import tab_store as tab_store_module
 
@@ -47,6 +48,15 @@ def state_dir(tmp_path, monkeypatch):
     """Where the viewer keeps its tabs: a temporary folder, never the developer's own."""
     path = tmp_path / "state"
     monkeypatch.setattr(tab_store_module, "STATE_DIR", path)
+    return path
+
+
+@pytest.fixture(autouse=True)
+def machines_file(tmp_path, monkeypatch):
+    """The user's list of other machines, and his SSH config: none, unless a test writes one."""
+    path = tmp_path / "config" / "machines"
+    monkeypatch.setattr(machines_module, "MACHINES_FILE", path)
+    monkeypatch.setattr(machines_module, "SSH_CONFIG", tmp_path / "ssh_config")
     return path
 
 

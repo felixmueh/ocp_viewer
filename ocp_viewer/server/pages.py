@@ -124,6 +124,27 @@ def _upgrade_allowed(viewer, headers):
     return True
 
 
+def asks_for_machines(ws):
+    """What a websocket asks of other machines (machines.py): None nothing, "" the machine switch, else a machine's name.
+
+    A request for either from anywhere but this machine is closed and is no
+    longer anyone's to serve: a viewer started with a `--host` other than
+    loopback shows its own models to its network, but it does not log in to
+    other machines, as the user, for whoever is on it. The Host rule of
+    `_upgrade_allowed` for a loopback viewer holds here for every viewer.
+    """
+    address = urlsplit(ws.request.path)
+    asked = "" if address.path == "/machines" else parse_qs(address.query).get("machine", [None])[0]
+    if asked is None:
+        return None
+    peer = ws.remote_address[0].removeprefix("::ffff:")
+    headers = ws.request.headers
+    if peer not in LOOPBACK or ("Origin" in headers and _hostname(headers.get("Host", "").lower()) not in LOOPBACK):
+        ws.close(1008, "only for pages on the viewer's own machine")
+        return ""
+    return asked
+
+
 def _hostname(host):
     """The name in a Host header, without the port; IPv6 without its brackets."""
     if host.startswith("["):
@@ -204,6 +225,11 @@ class _Link:
 
 def _go(viewer, request):
     """`/go`: the tab on screen, then a page that closes itself, the viewer page, or why not."""
+    query = urlsplit(request.path).query
+    if "machine" in parse_qs(query):
+        # A tab on another machine (`&machine=NAME`): the page finds it there.
+        # TODO: use the page that is open already, as for a tab of this viewer.
+        return _response(HTTPStatus.FOUND, b"", "text/plain", {"Location": f"/viewer?{query}"})
     link = _Link(request)
     refused = link.follow(viewer)
     if refused is not None and link.gone and link.recipe is not None:
@@ -312,8 +338,11 @@ def _page(viewer, request):
     # (minus the closing), before the page is served: it registers to find
     # the tab on screen already, and draws it once. What it cannot show, the
     # strip says (`linkNotice`).
+    # A link to another machine's tab is the page's to follow, once it has that
+    # machine's tabs (viewer.html).
     link = _Link(request)
-    refused = link.follow(viewer) if link.name is not None else None
+    elsewhere = "machine" in parse_qs(urlsplit(request.path).query)
+    refused = link.follow(viewer) if link.name is not None and not elsewhere else None
     notice = refused[1] if refused is not None else None
 
     # Every placeholder is a JSON literal, so the page reads a value of the

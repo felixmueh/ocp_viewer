@@ -29,6 +29,7 @@ from ocp_viewer_core.backend import ViewerBackend
 
 from .compare import Comparison
 from .file_tabs import FileTabs
+from .machines import Machines
 from .recipes import Recipes
 from .settings import resolve
 from .tab_store import TabStore
@@ -84,6 +85,9 @@ class Viewer:
         # Builds the tabs that recipe links ask for and this viewer does not
         # hold (recipes.py): from the projects in `--projects`, with `--ocpview`.
         self.recipes = Recipes(self, params.get("projects"), params.get("ocpview"))
+
+        # The viewers on other machines, for the page to show (machines.py).
+        self.machines = Machines()
 
         # The files Python asked screenshots for and the page has not answered
         # yet, one entry per request. A list, because two requests for one file

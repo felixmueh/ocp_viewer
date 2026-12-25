@@ -39,7 +39,7 @@ from websockets.exceptions import InvalidMessage
 from websockets.sync.server import serve as websocket_server
 
 from .network import is_port_in_use
-from .pages import missing_assets, respond
+from .pages import asks_for_machines, missing_assets, respond
 from .sockets import handle, screen_backend
 from .viewer import Viewer
 
@@ -59,6 +59,17 @@ class _NotAProbe(logging.Filter):
     def filter(self, record):
         exc = record.exc_info[1] if record.exc_info else None
         return not (isinstance(exc, InvalidMessage) and isinstance(exc.__cause__, EOFError))
+
+
+def _connected(viewer, ws):
+    """Serve one websocket: this viewer's own, or one that concerns other machines (machines.py)."""
+    asked = asks_for_machines(ws)
+    if asked is None:
+        handle(viewer, ws)
+    elif asked == "":
+        viewer.machines.switch(ws)
+    else:
+        viewer.machines.relay(ws, asked)
 
 
 def create_server(params):
@@ -92,7 +103,7 @@ def create_server(params):
     viewer.backend.load_model(logo)
 
     server = websocket_server(
-        lambda ws: handle(viewer, ws),
+        lambda ws: _connected(viewer, ws),
         viewer.host,
         viewer.port,
         process_request=lambda _connection, request: respond(viewer, request),
@@ -165,5 +176,6 @@ def serve(params):
     viewer.compare.stop()
     # What changed last is written before the process ends.
     viewer.store.flush()
+    viewer.machines.stop()
     if viewer.browser is not None:
         viewer.browser.close()
