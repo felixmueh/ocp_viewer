@@ -57,6 +57,7 @@ def machines_file(tmp_path, monkeypatch):
     path = tmp_path / "config" / "machines"
     monkeypatch.setattr(machines_module, "MACHINES_FILE", path)
     monkeypatch.setattr(machines_module, "SSH_CONFIG", tmp_path / "ssh_config")
+    monkeypatch.setattr(machines_module, "MODELS_DIR", tmp_path / "models")
     return path
 
 
@@ -118,6 +119,11 @@ class Running:
         while not predicate(self.viewer):
             assert time.time() < deadline, "timed out waiting on the viewer"
             time.sleep(0.01)
+
+
+def measure(page):
+    """Turn a measure tool on, as the page says it: the tab on screen's model is loaded for it."""
+    page.send("U:" + orjson.dumps({"command": "status", "text": {"activeTool": "DistanceMeasurement"}}).decode())
 
 
 class Page:

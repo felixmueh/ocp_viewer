@@ -187,9 +187,9 @@ def show_active(viewer, camera=KEEP):
             return
         for message in _scene_messages(viewer.browser, screen_scene(viewer), camera):
             _to_browser(viewer, message, warn=False)
-        model = screen_backend(viewer)
-        if model is not None:
-            _load_backend(viewer, model)
+        # Not loaded now: a large assembly takes half a second, in which the
+        # next click would wait, and most tabs are only looked at.
+        viewer.measure_due = True
         viewer.status.pop("lastPick", None)
 
 
@@ -283,7 +283,21 @@ def send_tabs(viewer, notice=None):
 
 
 def _load_backend(viewer, model):
+    viewer.measure_due = False
     viewer.backend.handle_event(model, MessageType.DATA)
+
+
+def _load_if_measuring(viewer, changes):
+    """Load the measure tools' model that a switch left due (`show_active`), once the page has such a tool on."""
+    if not viewer.measure_due:
+        return
+    if changes.get("activeTool", "None") == "None" and viewer.backend.activated_tool is None:
+        return
+    with viewer.scene_lock:
+        model = screen_backend(viewer)
+        if model is not None:
+            _load_backend(viewer, model)
+        viewer.measure_due = False
 
 
 def _command(viewer, ws, payload):
@@ -629,10 +643,13 @@ def _tab(viewer, request):
     # changes nothing on screen.
     changed, camera, moved = False, None, False
     with viewer.scene_lock:
+        # A tab left before its model was there: the page still showed the
+        # one before it, whose camera is not this tab's.
+        left = None if request.get("undrawn") else page_camera(viewer)
         if action == "select":
-            changed, camera = viewer.tabs.select(name, page_camera(viewer), comparing(viewer))
+            changed, camera = viewer.tabs.select(name, left, comparing(viewer))
         elif action == "version":
-            changed, camera = viewer.tabs.select_version(name, index, page_camera(viewer), comparing(viewer))
+            changed, camera = viewer.tabs.select_version(name, index, left, comparing(viewer))
         elif action == "close":
             tab = viewer.tabs.get(name)
             pinned = viewer.tabs.pin_letter(name) is not None
@@ -870,6 +887,7 @@ def _update(viewer, ws, payload):
     else:
         changes = message["text"]
         viewer.record(changes)
+        _load_if_measuring(viewer, changes)
 
         # The backend answers by returning, and this is the half of the
         # conversation holding the browser's socket - so delivering is here.

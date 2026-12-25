@@ -48,8 +48,8 @@ def run(page, messages, size=6, reset_after=None):
             const delivered = [];
             const requested = [];
             const cache = createModelCache({
-                size,
-                request: (key) => requested.push(key),
+                budget: size,
+                request: (key) => { requested.push(key); cache.askedOnSocket(key); },
                 deliver: (m) => delivered.push([m.type, m.data?.name ?? null, m.config?.resetCamera ?? null]),
                 compact: (m) => { if (m.data) m.data.compacted = true; },
             });
@@ -101,10 +101,31 @@ def test_messages_after_a_ref_wait_for_its_model_and_follow_it_in_order(page):
     assert result["delivered"] == [["data", "A", "keep"], ["ui", None, None]]
 
 
-def test_a_show_arriving_while_a_model_is_asked_for_is_drawn_after_it(page):
-    result = run(page, [ref("a"), key("b"), data("B"), key("a"), data("A")])
-    assert result["delivered"] == [["data", "A", "keep"], ["data", "B", "reset"]]
+def test_a_show_arriving_while_a_model_is_asked_for_takes_its_place(page):
+    result = run(page, [ref("a"), UI, key("b"), data("B"), key("a"), data("A")])
+    assert result["delivered"] == [["data", "B", "reset"]], "A and what was for it came too late to be drawn"
     assert set(result["keys"]) == {"a", "b"}
+
+
+def test_a_kept_model_is_drawn_at_once_while_another_is_on_its_way(page):
+    messages = [key("a"), data("A"), ref("b"), UI, ref("a")]
+    result = run(page, messages)
+    assert result["delivered"] == [["data", "A", "reset"], ["data", "A", "keep"]]
+    # B is kept when it comes, and drawn from memory.
+    result = run(page, [*messages, key("b"), data("B"), ref("b")])
+    assert result["delivered"][2:] == [["data", "B", "keep"]]
+    assert result["requested"] == ["b"]
+
+
+def test_a_screenshot_asked_for_while_a_model_is_on_its_way_is_of_the_picture_that_took_its_place(page):
+    result = run(page, [ref("a"), {"type": "screenshot"}, key("b"), data("B")])
+    assert result["delivered"] == [["data", "B", "reset"], ["screenshot", None, None]]
+
+
+def test_the_model_on_screen_stays_kept_whatever_comes_for_later(page):
+    # A is drawn; B and C arrive for tabs left before they came.
+    result = run(page, [key("a"), data("A"), ref("b"), ref("c"), ref("a"), key("b"), data("B"), key("c"), data("C")], size=2)
+    assert result["keys"] == ["a", "c"]
 
 
 def test_a_model_the_server_no_longer_has_lets_the_waiting_messages_go_on(page):
@@ -129,7 +150,7 @@ def test_a_delivered_model_is_compacted_in_the_cache_too(page):
             const { createModelCache } = await import("/js/model-cache.js");
             const seen = [];
             const cache = createModelCache({
-                size: 2,
+                budget: 2,
                 request: () => {},
                 deliver: (m) => seen.push(m.data.instances === undefined),
                 compact: (m) => { delete m.data.instances; },

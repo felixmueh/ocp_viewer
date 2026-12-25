@@ -99,6 +99,9 @@ class Viewer:
         # No transport: the backend computes and returns, and `sockets._update`
         # - which already holds the browser's socket - is what delivers.
         self.backend = ViewerBackend()
+        # Whether the backend has yet to be given the model of the tab on
+        # screen, which waits until a measure tool is used (sockets.py).
+        self.measure_due = False
 
     def log(self, *message):
         if self.debug:

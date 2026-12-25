@@ -10,6 +10,8 @@ import build123d
 import orjson
 import pytest
 
+from conftest import measure
+from ocp_viewer_core.comms import MessageType
 import ocp_viewer
 from ocp_viewer.server.tabs import tab_id
 
@@ -201,28 +203,32 @@ def test_each_version_keeps_its_backend_model_for_the_measure_tools(standalone):
     r = standalone()
     loaded = []
     with r.browser() as page:
-        r.viewer.backend.handle_event = lambda model, kind: loaded.append(model)
+        r.viewer.backend.handle_event = lambda model, kind: loaded.append(model) if kind == MessageType.DATA else None
         r.python("D", model("A", scene="main", project="lamp"))
         r.python("B", {"model": "backend A"}, reply=True)
         r.python("D", model("B", scene="main", project="lamp", new_version=True))
         r.python("B", {"model": "backend B"}, reply=True)
         next_scene(page), next_scene(page)
-        # A step sends the scene, then loads the model: wait for the load.
+        # A step sends the scene; the model is loaded for the measure tool.
         step_to(page, LAMP_MAIN, 0)
         next_scene(page)
+        measure(page)
         r.wait(lambda v: loaded[-1] == "backend A")
         step_to(page, LAMP_MAIN, 1)
         next_scene(page)
+        measure(page)
         r.wait(lambda v: loaded[-1] == "backend B")
 
         step_to(page, LAMP_MAIN, 0)
         next_scene(page)
+        measure(page)
         r.wait(lambda v: loaded[-1] == "backend A")
         r.python("D", model("C", scene="main", project="lamp", new_version=True))
         r.python("B", {"model": "backend C"}, reply=True)
         assert loaded[-1] == "backend A", "A is still on screen, so its model stays in the measure tools"
         step_to(page, LAMP_MAIN, 2)
         next_scene(page)
+        measure(page)
         r.wait(lambda v: loaded[-1] == "backend C")
 
 

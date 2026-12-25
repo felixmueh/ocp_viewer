@@ -180,8 +180,8 @@ class Scene:
             self._ui[key] = value
         return True
 
-    def _new_key(self, config=None):
-        self._key = uuid.uuid4().hex
+    def _new_key(self, config=None, key=None):
+        self._key = key or uuid.uuid4().hex
         self._config = config
         _by_key[self._key] = self
 
@@ -244,7 +244,11 @@ class Scene:
         if has_model and file is not None:
             scene._file = file
         if has_model and (base is not None or file is not None):
-            scene._new_key()
+            # Named after its content, so pages and other machines that kept
+            # it still have it after a restart; two scenes with the same
+            # content need two names, since a name leads to one scene.
+            digest = None if file is None else file[0]
+            scene._new_key(key=None if digest in _by_key else digest)
         return scene
 
     def model(self):
@@ -261,7 +265,7 @@ class Scene:
         The model goes as a `model_ref`: its key and the config to draw it
         with, a few hundred bytes. A page that has the model draws it from
         memory, a version step in a fraction of the time; one that has not
-        asks for it by its key (`model_by_key`), and gets it after `keyed`.
+        fetches it by its key (pages.py, `/model`; `model_by_key`).
         """
         if self.is_empty():
             return []

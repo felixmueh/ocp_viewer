@@ -12,6 +12,8 @@ import weakref
 
 import orjson
 import pytest
+from conftest import measure
+from ocp_viewer_core.comms import MessageType
 from ocp_viewer_core.backend import ViewerBackend
 
 from ocp_viewer.server import tab_store
@@ -64,7 +66,7 @@ TROLLEY_BASE = tab_id("trolley", "base")
 def backend_loads(monkeypatch):
     """The models every viewer's backend is given from now on, recorded instead of loaded."""
     loads = []
-    monkeypatch.setattr(ViewerBackend, "handle_event", lambda _backend, message, _kind: loads.append(message))
+    monkeypatch.setattr(ViewerBackend, "handle_event", lambda _backend, message, kind: loads.append(message) if kind == MessageType.DATA else None)
     return loads
 
 
@@ -99,6 +101,7 @@ def test_a_restarted_viewer_comes_back_with_its_shown_tabs(standalone, backend_l
         assert part_name(orjson.loads(page.recv(timeout=5))) == "A1"
         tab_action(page, "version", id=LAMP_MAIN, index=1)
         assert part_name(orjson.loads(page.recv(timeout=5))) == "A2"
+        measure(page)
         second.wait(lambda _viewer: backend_loads[-1] == "a2")
 
 

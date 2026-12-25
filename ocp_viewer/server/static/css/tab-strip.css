@@ -327,3 +327,21 @@
 .ocp-machine-refused {
     border-color: var(--ocp-tab-error);
 }
+
+/* The tab on screen while its model is on its way */
+.ocp-tab-loading {
+    flex: none;
+    box-sizing: border-box;
+    width: 11px;
+    height: 11px;
+    border: 2px solid var(--ocp-tab-border);
+    border-top-color: var(--ocp-tab-accent);
+    border-radius: 50%;
+    animation: ocp-tab-loading 0.8s linear infinite;
+}
+
+@keyframes ocp-tab-loading {
+    to {
+        transform: rotate(360deg);
+    }
+}

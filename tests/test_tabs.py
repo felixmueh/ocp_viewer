@@ -9,6 +9,8 @@ import time
 import build123d
 import orjson
 import pytest
+from conftest import measure
+from ocp_viewer_core.comms import MessageType
 
 import ocp_viewer
 
@@ -61,7 +63,7 @@ def backend_loads(standalone, monkeypatch):
     """A running viewer whose backend records the model of every load instead of loading it."""
     r = standalone(title="caro")
     loads = []
-    monkeypatch.setattr(r.viewer.backend, "handle_event", lambda message, _kind: loads.append(message))
+    monkeypatch.setattr(r.viewer.backend, "handle_event", lambda message, kind: loads.append(message) if kind == MessageType.DATA else None)
     return r, loads
 
 
@@ -147,6 +149,9 @@ def test_the_backend_measures_the_model_of_the_tab_on_screen(backend_loads):
         r.python("B", {"model": "cyl-shapes"}, reply=True)
         assert loads == ["box-shapes", "cyl-shapes"]
         tab_action(page, "select", "A")
+        wait_for(lambda: r.viewer.tabs.active == "A")
+        assert len(loads) == 2, "a tab only looked at is not loaded: the next click would wait for it"
+        measure(page)
         wait_for(lambda: len(loads) == 3)
         assert loads[-1] == "box-shapes"
 
@@ -195,6 +200,7 @@ def test_a_backend_model_for_a_tab_off_screen_waits_for_the_switch(backend_loads
         assert r.viewer.tabs.active == "A", "a reload does not switch to its tab"
         tab_action(page, "select", "file:/x.step")
         assert part_name(next_scene(page)) == "x2"
+        measure(page)
         wait_for(lambda: loads[-1] == "x-shapes")
 
 

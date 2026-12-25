@@ -44,7 +44,7 @@ limitations under the License.
             import { createCompareBar, movesOf, splitOf } from "./static/js/compare-bar.js";
             import { createModelCache } from "./static/js/model-cache.js";
             import { createJointsPanel } from "./static/js/joints-panel.js";
-            import { createMachineSwitch } from "./static/js/machines.js";
+            import { createMachineSwitch, machineAddress } from "./static/js/machines.js";
 
             // The page is ocp-viewer-core's, the same one ocp_vscode's webview
             // builds. What is left here is how this host starts: the settings
@@ -54,13 +54,16 @@ limitations under the License.
             // `?machine=NAME` in the address shows the viewer on another
             // machine (server/machines.py): this server serves the page and
             // hands its messages on, so nothing else here differs. The
-            // machine switch opens such addresses; no placeholder, for a
-            // server started before there was one.
-            const machine = new URLSearchParams(location.search).get("machine");
+            // machine switch goes from one to another in this page
+            // (`showMachine`); no placeholder, for a server started before
+            // there was one.
+            const machineInAddress = () => new URLSearchParams(location.search).get("machine");
+            const pathOf = (name) => (name === null ? "/" : "/?" + new URLSearchParams({ machine: name }));
+            let machine = machineInAddress();
             const comms = new Comms($ws_host, $ws_port, $max_retries, {
                 onMessage: (text) => receive(text),
                 onOpen: () => models.reset(),
-                path: machine === null ? "/" : "/?" + new URLSearchParams({ machine })
+                path: pathOf(machine)
             });
 
             function send(command, message) {
@@ -73,6 +76,13 @@ limitations under the License.
                 // clipboard is kept then.
                 if (command === "status" && typeof message.selectedText === "string") {
                     navigator.clipboard?.writeText(message.selectedText).catch(() => {});
+                }
+                // While the tab on screen waits for its model, the view is
+                // still the one before it, whose camera the server would
+                // take for this tab's.
+                if (command === "status" && models.waiting()) {
+                    message = { ...message };
+                    for (const key of ["position", "quaternion", "target", "zoom"]) delete message[key];
                 }
                 comms.sendStatus({ command: command, text: message });
             }
@@ -227,12 +237,22 @@ limitations under the License.
             const machineSwitch =
                 tabsElement.style.display === "none"
                     ? null
-                    : createMachineSwitch({ machine, dark, onChange: () => tabStrip.fit() });
+                    : createMachineSwitch({
+                          machine,
+                          dark,
+                          onChange: () => tabStrip.fit(),
+                          onSelect: (name) => showMachine(name)
+                      });
             const tabStrip = createTabStrip({
                 element: tabsElement,
                 machine,
                 machines: machineSwitch?.element ?? null,
-                send: (message) => comms.sendStatus(message),
+                // A tab left while it waits for its model has no view to
+                // remember: the page still shows the one before it.
+                send: (message) =>
+                    comms.sendStatus(
+                        models.waiting() ? { ...message, text: { ...message.text, undrawn: true } } : message
+                    ),
                 onResize: () => page.resize(),
                 onCopy: (tab) => copyFromTab(tab)
             });
@@ -355,6 +375,7 @@ limitations under the License.
             // The tab on screen, from the last `tabs` message, for Ctrl+click.
             let activeTabId = null;
             function handleTabs(message) {
+                if (arriving && (message.active ?? null) === null) clearView();
                 if (linkElsewhere !== null) followLink(message);
                 activeTabId = message.active ?? null;
                 if (linkNotice !== null) {
@@ -379,11 +400,110 @@ limitations under the License.
                 }
             }
 
+            // == Another machine's viewer in this page ==========================
+
+            // Whether the page changed machines and nothing of the new one's
+            // picture came yet, and the timer that empties the page if it
+            // takes long: the old tabs and model are not the new machine's.
+            let arriving = false;
+            let emptyTimer = null;
+            const EMPTY_AFTER_MS = 400;
+            // Each machine's model on screen when the page left it, and the
+            // view of it: {key, camera}. Its server sends the view the show
+            // asked for to a page that connects, which this one does again.
+            const viewsLeft = new Map();
+
+            function clearView() {
+                page.handleMessage({ type: "clear" });
+                joints.modelArrived(null);
+            }
+
+            function showMachine(name, { remember = true } = {}) {
+                if (name === machine) return;
+                if (pageViewer?.ready === true && models.current() !== null) {
+                    const camera = {
+                        position: pageViewer.getCameraPosition(),
+                        quaternion: pageViewer.getCameraQuaternion(),
+                        target: pageViewer.getCameraTarget(),
+                        zoom: pageViewer.getCameraZoom()
+                    };
+                    viewsLeft.set(machine, { key: models.current(), camera });
+                }
+                machine = name;
+                linkElsewhere = null;
+                joints.setMachine(name);
+                tabStrip.setMachine(name);
+                machineSwitch?.setMachine(name);
+                if (remember) history.pushState(null, "", machineAddress(location.href, name));
+                arriving = true;
+                clearTimeout(emptyTimer);
+                emptyTimer = setTimeout(() => {
+                    tabStrip.handle({ projects: [], tabs: [], active: null, title: "OCP Viewer" });
+                    clearView();
+                }, EMPTY_AFTER_MS);
+                models.reset();
+                comms.connect(pathOf(name));
+            }
+            window.addEventListener("popstate", () => showMachine(machineInAddress(), { remember: false }));
+
+            // The first picture of a machine the page changed to: the view it
+            // was left in, if it is the same model, and nothing in place of
+            // the other machine's model while this one's is on its way.
+            function arrive(message) {
+                arriving = false;
+                if (message.type !== "model_ref") return message;
+                if (!models.has(message.key)) clearView();
+                const left = viewsLeft.get(machine);
+                if (left === undefined || left.key !== message.key) return message;
+                return { ...message, config: { ...message.config, ...left.camera, resetCamera: "reset" } };
+            }
+
+            // == The models =====================================================
+
+            // The models on their way, by key. Fetched rather than sent over
+            // the websocket, where every later message, a click's answer
+            // included, would wait behind them; and to the end, also when
+            // Felix has clicked on: the next click back draws it at once.
+            const fetching = new Set();
+            async function fetchModel(key) {
+                if (fetching.has(key)) return;
+                fetching.add(key);
+                const from = machine;
+                try {
+                    const query = from === null ? { key } : { key, machine: from };
+                    const response = await fetch("/model?" + new URLSearchParams(query));
+                    if (response.ok) {
+                        const text = await response.text();
+                        models.arrived(key, JSON.parse(text), text.length);
+                    } else if (response.status === 410) {
+                        models.gone(key);
+                    } else {
+                        // 404: a server older than `/model`, this one or the
+                        // other machine's, sends it over the websocket. The
+                        // rest too: the websocket says what is wrong.
+                        askOnSocket(key, from);
+                    }
+                } catch (error) {
+                    console.error("Fetching a model failed:", error);
+                    askOnSocket(key, from);
+                } finally {
+                    fetching.delete(key);
+                }
+            }
+            function askOnSocket(key, from) {
+                if (from !== machine) return;
+                models.askedOnSocket(key);
+                comms.sendStatus({ command: "model", text: { key } });
+            }
+
             // The models this page keeps, for version steps and switches back
-            // (js/model-cache.js). Six of a large assembly are a few hundred MB.
+            // (js/model-cache.js), by the length of their messages: a model
+            // takes about three quarters of that in memory. 1.5 GB is some
+            // ten large assemblies.
             const models = createModelCache({
-                size: 6,
-                request: (key) => comms.sendStatus({ command: "model", text: { key } }),
+                budget: 1.5e9,
+                request: fetchModel,
+                onWaiting: (waiting) => tabStrip.setLoading(waiting),
                 // A model's render and the zoom, theme and resize the core
                 // applies after it paint once (Viewer.batchUpdates). Only
                 // models: a screenshot reads the canvas within its message.
@@ -427,8 +547,9 @@ limitations under the License.
             // page's through the model cache.
             function receive(text) {
                 const message = JSON.parse(text);
+                clearTimeout(emptyTimer);
                 if (message.type === "tabs") handleTabs(message);
-                else models.receive(message);
+                else models.receive(arriving && message.type !== "model_key" ? arrive(message) : message, text.length);
             }
 
             // Shown on load rather than when told to: nothing is going to send

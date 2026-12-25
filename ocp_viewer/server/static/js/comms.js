@@ -9,6 +9,7 @@
  * `path` is the address on the server: `/`, or `/?machine=NAME` for the viewer
  * on another machine, which the server connects the page to
  * (server/machines.py). It closes the socket with the reason when it cannot.
+ * `connect` leaves one for another; nothing of the one left arrives any more.
  */
 
 // The server's close code for a machine that takes the user to put right,
@@ -25,9 +26,17 @@ class Comms {
         this.maxRetries = maxRetries;
         this.onMessage = onMessage;
         this.onOpen = onOpen;
+        this.connect(path);
+    }
+
+    connect(path) {
         this.path = path;
         this.retry = 0;
+        clearTimeout(this.retryTimer);
+        document.getElementById("connection-warning")?.remove();
+        const left = this.socket;
         this.createWebsocket();
+        left?.close();
     }
 
     createWebsocket() {
@@ -39,11 +48,13 @@ class Comms {
         (!isSecure && (portStr === "80" || portStr === ""));
         const hostPort = isDefaultPort ? this.host : `${this.host}:${this.port}`;
 
-        this.socket = new WebSocket(`${scheme}://${hostPort}${this.path}`);
+        const socket = new WebSocket(`${scheme}://${hostPort}${this.path}`);
+        this.socket = socket;
         this.ready = false;
         this.retry++;
 
         this.socket.onopen = (event) => {
+            if (this.socket !== socket) return;
             console.log("WebSocket connection established");
             this.ready = true;
             this.onOpen();
@@ -51,6 +62,7 @@ class Comms {
         };
 
         this.socket.onmessage = (event) => {
+            if (this.socket !== socket) return;
             // Connected once something arrives, which registering brings at
             // once: the server takes a page's socket before it knows whether
             // the other machine's viewer answers.
@@ -64,6 +76,7 @@ class Comms {
         };
 
         this.socket.onclose = (event) => {
+            if (this.socket !== socket) return;
             console.log("WebSocket connection closed");
             this.ready = false;
             const why = event.reason || "Connection closed";
@@ -84,7 +97,7 @@ class Comms {
             if (this.maxRetries >= 0) {
                 if (this.retry < this.maxRetries) {
                     warning.textContent = `=== ${why}, trying ${this.maxRetries - this.retry} times to reconnect ... ===`;
-                    setTimeout(() => {
+                    this.retryTimer = setTimeout(() => {
                         this.createWebsocket();
                     }, wait);
                 } else {
@@ -93,7 +106,7 @@ class Comms {
                 }
             } else {
                 warning.textContent = `=== ${why}, trying to reconnect ... ===`;
-                setTimeout(() => {
+                this.retryTimer = setTimeout(() => {
                     this.createWebsocket();
                 }, wait);
             }

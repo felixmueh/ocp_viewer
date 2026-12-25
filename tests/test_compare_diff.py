@@ -13,6 +13,7 @@ import build123d as bd
 import numpy as np
 import orjson
 import pytest
+from conftest import measure
 from ocp_viewer_core.codec import default
 from ocp_viewer_core.comms import MessageType
 from ocp_viewer_core.websocket import WebSocketComms
@@ -132,6 +133,7 @@ def test_diff_paints_what_only_a_has_green_what_only_b_has_red_and_both_grey(sta
         assert bounds(diff, drawn["B−A"]) == NOTCH, "the notch's volume is only in B"
         assert diff["config"]["resetCamera"] == "keep", "diff keeps the camera"
         ids = {part["id"] for part in drawn.values()}
+        measure(page)
         r.wait(lambda viewer: ids <= set(viewer.backend.model)), "the measure tools work on the diff's parts"
 
         compare = strip(page)["compare"]
@@ -176,7 +178,8 @@ def test_a_b_rep_that_overtakes_its_model_still_goes_to_its_version(standalone, 
         r.python("D", held["D"])
         next_scene(page)
         b_reps_arrived(r)
-        assert any(path.endswith("/boss") for path in r.viewer.backend.model), "the measure tools have it too"
+        measure(page)
+        r.wait(lambda viewer: any(path.endswith("/boss") for path in viewer.backend.model)), "the measure tools have it too"
         tab_action(page, "compare", mode="diff")
 
         diff = next_scene(page, timeout=DIFF_TIMEOUT)

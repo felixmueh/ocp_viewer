@@ -9,6 +9,8 @@ one model, so these tests read that model and the `compare` entry of the
 import orjson
 import pytest
 
+from conftest import measure
+from ocp_viewer_core.comms import MessageType
 from ocp_viewer.server.tabs import tab_id
 
 
@@ -501,7 +503,7 @@ def test_a_show_that_changes_what_compare_can_draw_sends_the_toolbar_again(stand
 def test_the_measure_tools_measure_both_sides_of_the_split_and_the_side_by_side_row(standalone, monkeypatch):
     r = standalone()
     loads = []
-    monkeypatch.setattr(r.viewer.backend, "handle_event", lambda message, _kind: loads.append(message))
+    monkeypatch.setattr(r.viewer.backend, "handle_event", lambda message, kind: loads.append(message) if kind == MessageType.DATA else None)
     with r.browser() as page:
         r.python("D", model("v1"))
         r.python("B", backend_model("v1"), reply=True)
@@ -511,6 +513,7 @@ def test_the_measure_tools_measure_both_sides_of_the_split_and_the_side_by_side_
 
         tab_action(page, "compare", mode="split")
         next_scene(page)
+        measure(page)
         r.wait(lambda v: loads and loads[-1]["id"] == "/compare")
         assert loads[-1] == {
             "id": "/compare",
@@ -528,6 +531,7 @@ def test_the_measure_tools_measure_both_sides_of_the_split_and_the_side_by_side_
 
         tab_action(page, "compare", mode="side")
         next_scene(page)
+        measure(page)
         r.wait(lambda v: loads[-1]["parts"][1]["parts"][0]["loc"] is not None)
         assert loads[-1]["parts"][1]["parts"][0]["loc"] == [[12.5, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]], (
             "B's B-rep moved along the row with its group"

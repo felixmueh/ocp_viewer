@@ -12,6 +12,7 @@ import base64
 import build123d as bd
 import numpy as np
 import pytest
+from conftest import measure
 from test_compare_diff import (  # noqa: F401 - real_show is an autouse fixture
     DIFF_TIMEOUT,
     b_reps_arrived,
@@ -178,6 +179,7 @@ def test_each_part_is_drawn_as_it_differs_and_the_moved_ones_are_blue(standalone
         assert {label["color"] for label in diff["data"]["shapes"]["annotations"]["labels"]} == {BLUE}
 
         ids = set(drawn)
+        measure(page)
         r.wait(lambda viewer: ids <= set(viewer.backend.model)), "the measure tools work on every piece"
 
         compare = strip(page)["compare"]

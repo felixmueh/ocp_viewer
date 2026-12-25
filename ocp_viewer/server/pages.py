@@ -36,7 +36,9 @@ from urllib.parse import parse_qs, urlsplit
 from websockets.datastructures import Headers
 from websockets.http11 import Response
 
+from .machines import CannotReach, NoModels, gzipped
 from .recipes import BUILDING, CannotBuild, Recipe
+from .scene import model_by_key
 from .sockets import go_to
 from .tabs import file_tab_name, tab_id
 
@@ -64,12 +66,13 @@ def missing_assets():
     return [name for name in COPIED_IN if not (STATIC / name).is_file()]
 
 
-def respond(viewer, request):
+def respond(viewer, request, peer=None):
     """Answer a plain HTTP request, or None to let the websocket handshake run.
 
     The `process_request` hook, with the viewer bound. A request that asks to
     upgrade is the browser's websocket (or Python's), and is not ours - unless
     it comes from a page this server did not serve, which is refused here.
+    `peer` is the client's address, for what only this machine may ask.
     """
     if request.headers.get("Upgrade", "").lower() == "websocket":
         if _upgrade_allowed(viewer, request.headers):
@@ -83,6 +86,8 @@ def respond(viewer, request):
         return _response(HTTPStatus.OK, _page(viewer, request), "text/html; charset=utf-8")
     if path == "/go":
         return _go(viewer, request)
+    if path == "/model":
+        return _model(viewer, request, peer)
     if path.startswith("/static/"):
         return _asset(path[len("/static/") :])
     return _response(HTTPStatus.NOT_FOUND, b"Not found\n", "text/plain; charset=utf-8")
@@ -137,12 +142,21 @@ def asks_for_machines(ws):
     asked = "" if address.path == "/machines" else parse_qs(address.query).get("machine", [None])[0]
     if asked is None:
         return None
-    peer = ws.remote_address[0].removeprefix("::ffff:")
     headers = ws.request.headers
-    if peer not in LOOPBACK or ("Origin" in headers and _hostname(headers.get("Host", "").lower()) not in LOOPBACK):
+    if not _from_here(ws.remote_address) or ("Origin" in headers and not _by_loopback_name(headers)):
         ws.close(1008, "only for pages on the viewer's own machine")
         return ""
     return asked
+
+
+def _from_here(peer):
+    """Whether the client at the address `peer` is on this machine (or behind an SSH forward to it)."""
+    return peer is not None and peer[0].removeprefix("::ffff:") in LOOPBACK
+
+
+def _by_loopback_name(headers):
+    """Whether the request reached this server by a loopback name, which no foreign page's (DNS rebinding) does."""
+    return _hostname(headers.get("Host", "").lower()) in LOOPBACK
 
 
 def _hostname(host):
@@ -372,6 +386,43 @@ def _page(viewer, request):
     # browser as a literal dollar sign.
     with open(TEMPLATE, encoding="utf-8") as f:
         return Template(f.read()).substitute(values).encode("utf-8")
+
+
+# A model by its key. The page fetches the models it does not have rather than
+# getting them over its websocket: a large one takes seconds to arrive, over a
+# network tens of seconds, and everything behind it on the websocket, the next
+# click's answer included, would wait that long.
+
+
+def _model(viewer, request, peer):
+    """`/model?key=KEY`: a model's message as the page keeps it, 410 when it is gone; `&machine=NAME`: another
+    machine's; `&gzip=1`: compressed, for another viewer (machines.py)."""
+    query = parse_qs(urlsplit(request.path).query)
+    key, machine = query.get("key", [""])[0], query.get("machine", [None])[0]
+    json_type = "application/json; charset=utf-8"
+    if machine is not None:
+        # As `asks_for_machines`. The page's own request has no Origin.
+        if not _from_here(peer) or not _by_loopback_name(request.headers):
+            return _response(HTTPStatus.FORBIDDEN, b"Forbidden\n", "text/plain; charset=utf-8")
+        try:
+            model = viewer.machines.model(machine, key)
+        except NoModels as ex:
+            # Its viewer has no `/model` yet: the page asks over the websocket.
+            return _response(HTTPStatus.NOT_FOUND, f"{ex}\n".encode(), "text/plain; charset=utf-8")
+        except CannotReach as ex:
+            return _response(HTTPStatus.BAD_GATEWAY, f"{ex}\n".encode(), "text/plain; charset=utf-8")
+        if model is None:
+            return _response(HTTPStatus.GONE, b"Gone\n", "text/plain; charset=utf-8")
+        return _response(HTTPStatus.OK, model, json_type)
+    if viewer.host in LOOPBACK and not _by_loopback_name(request.headers):
+        return _response(HTTPStatus.FORBIDDEN, b"Forbidden\n", "text/plain; charset=utf-8")
+    with viewer.scene_lock:
+        text = model_by_key(key)
+    if text is None:
+        return _response(HTTPStatus.GONE, b"Gone\n", "text/plain; charset=utf-8")
+    if "gzip" in query:
+        return _response(HTTPStatus.OK, gzipped(text.encode("ascii")), "application/gzip")
+    return _response(HTTPStatus.OK, text.encode("ascii"), json_type)
 
 
 def _asset(name):

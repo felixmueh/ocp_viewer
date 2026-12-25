@@ -106,7 +106,7 @@ def create_server(params):
         lambda ws: _connected(viewer, ws),
         viewer.host,
         viewer.port,
-        process_request=lambda _connection, request: respond(viewer, request),
+        process_request=lambda connection, request: respond(viewer, request, connection.remote_address),
         # A model is JSON with base64 textures inside, which deflate shrinks by
         # a quarter at the cost of seconds of CPU on every show. The browser is
         # on the same machine, or a fast link; the seconds are what the user

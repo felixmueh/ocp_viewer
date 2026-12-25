@@ -339,11 +339,10 @@ function storedPoses(key) {
  * @param element   the panel's element, fixed over the bottom right of the view
  * @param send      (message) => void, a `U` status message to the server
  * @param getViewer () => the three-cad-viewer Viewer, or null before the first model
- * @param machine   the machine whose viewer the page shows, null for this one: its tabs may have the same ids
- * @returns {modelArrived, handleTabs, whenSettled, copyPoseFrom, agentSuffix, state}
+ * @param machine   the machine whose viewer the page shows first, null for this one: its tabs may have the same ids
+ * @returns {modelArrived, handleTabs, whenSettled, copyPoseFrom, agentSuffix, state, setMachine}
  */
 export function createJointsPanel({ element, send, getViewer, machine = null }) {
-    const storedKey = machine === null ? STORED_POSES : `${STORED_POSES}@${machine}`;
     // The mechanism of the model on screen and the tab it belongs to; null without.
     let mechanism = null;
     let tabId = null;
@@ -352,14 +351,20 @@ export function createJointsPanel({ element, send, getViewer, machine = null }) 
     // The pose each tab holds, by tab id, then joint name, across the tab's
     // models; a tab not in it has not been drawn by this page (the show's
     // `pose=` wins then). `held` is the tab on screen's, null without one.
-    const heldByTab = storedPoses(storedKey);
+    // One such map per machine the page has shown.
+    const storedKey = (name) => (name === null ? STORED_POSES : `${STORED_POSES}@${name}`);
+    let heldByTab = storedPoses(storedKey(machine));
+    const heldByMachine = new Map([[machine, heldByTab]]);
     // Each tab's joints as its last model was built (name -> `at`), to tell
     // a rebuild that moved a joint (modelArrived). Not kept across a reload.
-    const builtByTab = new Map();
+    let builtByTab = new Map();
+    const builtByMachine = new Map([[machine, builtByTab]]);
     let held = null;
     window.addEventListener("pagehide", () => {
         try {
-            sessionStorage.setItem(storedKey, JSON.stringify(Object.fromEntries(heldByTab)));
+            for (const [name, poses] of heldByMachine) {
+                sessionStorage.setItem(storedKey(name), JSON.stringify(Object.fromEntries(poses)));
+            }
         } catch {
             // Storage full or refused (a private window): the poses just
             // do not outlive the page.
@@ -1375,6 +1380,16 @@ export function createJointsPanel({ element, send, getViewer, machine = null }) 
     }
 
     /** The server's `tabs` message: the saved configurations of every tab. */
+    /** The page shows `name`'s viewer now, whose tabs are other ones even under the same ids; its model follows. */
+    function setMachine(name) {
+        if (!heldByMachine.has(name)) {
+            heldByMachine.set(name, storedPoses(storedKey(name)));
+            builtByMachine.set(name, new Map());
+        }
+        heldByTab = heldByMachine.get(name);
+        builtByTab = builtByMachine.get(name);
+    }
+
     function handleTabs(message) {
         savedByTab = new Map((message.tabs ?? []).map((tab) => [tab.id, tab.saved_poses ?? []]));
         if (mechanism === null) return;
@@ -1477,5 +1492,5 @@ export function createJointsPanel({ element, send, getViewer, machine = null }) 
         };
     }
 
-    return { modelArrived, handleTabs, whenSettled, copyPoseFrom, agentSuffix, setUnlocked, state };
+    return { modelArrived, handleTabs, whenSettled, copyPoseFrom, setMachine, agentSuffix, setUnlocked, state };
 }

@@ -4,10 +4,10 @@
  * user's list, each with a dot that says whether its viewer answers; `+` adds
  * one by its SSH name, a right-click removes it.
  *
- * A click opens the page again, as `/viewer?machine=NAME`, rather than
- * swapping the tabs under it: everything the page holds of a viewer (models,
- * poses, the comparison) then starts from that viewer's own state, the
- * address can be reloaded and kept, and Back goes back.
+ * A click shows the other machine's tabs in the same page (`onSelect`,
+ * viewer.html), which keeps the models of both, so a switch back is as quick
+ * as one between two tabs. The address follows, `/viewer?machine=NAME`, so it
+ * can be reloaded and kept, and Back goes back.
  *
  * The list and the states come from the server that served the page, over a
  * websocket of their own (server/machines.py `switch`), whichever machine the
@@ -27,18 +27,13 @@ export function machineAddress(href, name) {
 }
 
 /**
- * @param machine  the machine whose viewer the page shows, null for this one
+ * @param machine  the machine whose viewer the page shows first, null for this one
  * @param dark     whether the page is dark, for the menus, which are outside the strip
  * @param onChange () => void, called when the switch was drawn anew
- * @param go       (address) => void, opens another machine's page
- * @returns {element}
+ * @param onSelect (name) => void, a click on another machine, null for this one
+ * @returns {element, setMachine(name)}
  */
-export function createMachineSwitch({
-    machine,
-    dark,
-    onChange = () => {},
-    go = (address) => location.assign(address)
-}) {
+export function createMachineSwitch({ machine, dark, onChange = () => {}, onSelect }) {
     const element = document.createElement("div");
     element.className = "ocp-machines";
     let socket = null;
@@ -96,7 +91,7 @@ export function createMachineSwitch({
     function item(name, label, status, title) {
         const shown = name === machine;
         const b = button("ocp-machine", label, title, () => {
-            if (!shown) go(machineAddress(location.href, name));
+            if (!shown) onSelect(name);
         });
         b.classList.toggle("ocp-machine-shown", shown);
         const dot = document.createElement("span");
@@ -121,7 +116,7 @@ export function createMachineSwitch({
                     button("ocp-tab-recent-item", `Remove ${name}`, `Take ${name} off the list`, () => {
                         closeMenu();
                         ask("remove", name);
-                        if (name === machine) go(machineAddress(location.href, null));
+                        if (name === machine) onSelect(null);
                     })
                 ]);
             });
@@ -195,6 +190,12 @@ export function createMachineSwitch({
 
     document.addEventListener("click", closeMenu);
 
+    /** The page shows `name`'s viewer now. */
+    function setMachine(name) {
+        machine = name;
+        if (state !== null) draw();
+    }
+
     connect();
-    return { element };
+    return { element, setMachine };
 }

@@ -21,8 +21,14 @@ answer, and takes `add` and `remove`. The machines are a list the user keeps,
 one SSH name per line in `$XDG_CONFIG_HOME/ocp_viewer/machines`. The names in
 `~/.ssh/config` are only offered for it, never tried on their own: a config
 also names clusters and servers that a viewer has no business logging in to.
+
+The other viewer's models are the exception to "nothing goes through here but
+messages": the page fetches them from this server (`/model?machine=NAME`),
+which fetches them compressed, half the time on a home network, and keeps them
+on disk, so a reload or a restart does not send them over the network again.
 """
 
+import gzip
 import os
 import re
 import shutil
@@ -49,6 +55,15 @@ DEFAULT_PORT = 3940
 # starting with a dash, which `ssh` would read as an option.
 NAME = re.compile(r"(?P<host>[A-Za-z0-9_.@][A-Za-z0-9_.@-]*)(?::(?P<port>\d{1,5}))?")
 
+# The other machines' models, by the keys their viewers gave them, which name a
+# content and never change it. The least recently used go beyond MODELS_BYTES.
+MODELS_DIR = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "ocp_viewer" / "models"
+MODELS_BYTES = 3_000_000_000
+# A download without a byte for this long is given up. Compressing 600 MB takes
+# the other viewer some 3 s, in which none comes.
+STALLED_S = 20
+MODEL_KEY = re.compile(r"[0-9a-f]{32,64}")
+
 # How often an open page's machines are asked whether their viewers answer.
 CHECK_S = 30
 
@@ -70,6 +85,27 @@ class CannotReach(Exception):
     def __init__(self, state, text):
         super().__init__(text)
         self.state = state
+
+
+class NoModels(Exception):
+    """The viewer on a machine is older than `/model`."""
+
+
+# ==============================================================================
+# Compressing a model
+# ==============================================================================
+
+# Each piece a gzip member of its own, on a thread of its own: 186 MB in a
+# second instead of four. Together they are one gzip file, which Python reads;
+# browsers disagree about such files, so this is between viewers only.
+GZIP_PIECE = 8_000_000
+
+
+def gzipped(data):
+    """`data` compressed at the fastest level: a model shrinks to less than half, and higher levels gain little."""
+    pieces = [memoryview(data)[start : start + GZIP_PIECE] for start in range(0, len(data), GZIP_PIECE)]
+    with ThreadPoolExecutor(4) as pool:
+        return b"".join(pool.map(lambda piece: gzip.compress(piece, 1), pieces))
 
 
 # ==============================================================================
@@ -176,6 +212,9 @@ class Machines:
         self._lock = threading.Lock()
         # The pages' websockets served here, for `stop`.
         self._pages = set()
+        # One lock per model being fetched: whoever asks for it meanwhile
+        # waits, and finds it on disk. Never emptied: a lock is a few bytes.
+        self._fetching = {}
 
     # -- the list ---------------------------------------------------------------
 
@@ -222,20 +261,78 @@ class Machines:
         names = self.names()
         return [host for host in dict.fromkeys(hosts) if host not in names]
 
+    @staticmethod
+    def _get(name, path, timeout):
+        """(status, body) of a GET to the viewer on the machine `name`; `timeout` is for each piece, not the whole."""
+        with _connection(name) as sock:
+            sock.settimeout(timeout)
+            sock.sendall(f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n".encode("ascii"))
+            response = HTTPResponse(sock)
+            response.begin()
+            return response.status, response.read()
+
     def check(self, name):
         """(state, what to tell the user) of the viewer on the machine `name`."""
         try:
-            with _connection(name) as sock:
-                sock.settimeout(10)
-                sock.sendall(b"GET /viewer HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
-                response = HTTPResponse(sock)
-                response.begin()
-                page = response.read()
+            status, page = self._get(name, "/viewer", 10)
         except CannotReach as ex:
             return ex.state, str(ex)
-        if response.status != 200 or b'id="cad_viewer"' not in page:
+        if status != 200 or b'id="cad_viewer"' not in page:
             return NO_VIEWER, f"what answers on {name} is not a viewer"
         return READY, f"the viewer on {name}"
+
+    # -- the models -------------------------------------------------------------
+
+    def model(self, name, key):
+        """The model `key` of the viewer on the machine `name`, from disk or from there; None when it has it no more."""
+        if name not in self.names():
+            raise CannotReach(REFUSED, f"{name} is not among your machines")
+        if MODEL_KEY.fullmatch(key) is None:
+            return None
+        file = MODELS_DIR / f"{key}.json"
+        with self._lock:
+            fetching = self._fetching.setdefault(key, threading.Lock())
+        with fetching:
+            try:
+                kept = file.read_bytes()
+                file.touch()  # used now, for `_forget_models`
+                return kept
+            except OSError:
+                pass
+            path = f"/model?key={key}&gzip=1"
+            try:
+                status, body = self._get(name, path, STALLED_S)
+            except CannotReach as ex:
+                if ex.state != UNREACHABLE:
+                    raise
+                # Once in some ten downloads over Wi-Fi nothing came for 40 s
+                # (2026-12-25, cause not found), and the next one was fine.
+                status, body = self._get(name, path, STALLED_S)
+            if status == 404:
+                raise NoModels(f"the viewer on {name} is an older one")
+            if status != 200:
+                return None
+            model = gzip.decompress(body)
+            try:
+                MODELS_DIR.mkdir(parents=True, exist_ok=True)
+                part = file.with_suffix(f".{os.getpid()}.part")
+                part.write_bytes(model)
+                part.replace(file)
+                self._forget_models()
+            except OSError as ex:
+                # Kept or not, the page gets it.
+                print(f"Warning: cannot keep a model in {MODELS_DIR}: {ex}")
+        return model
+
+    @staticmethod
+    def _forget_models():
+        """Delete the least recently used models beyond `MODELS_BYTES`."""
+        files = sorted(((f.stat(), f) for f in MODELS_DIR.iterdir()), key=lambda entry: entry[0].st_mtime, reverse=True)
+        total = 0
+        for stat, file in files:
+            total += stat.st_size
+            if total > MODELS_BYTES:
+                file.unlink(missing_ok=True)
 
     # -- the page's websockets --------------------------------------------------
 

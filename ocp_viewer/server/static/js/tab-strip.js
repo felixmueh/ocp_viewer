@@ -46,6 +46,10 @@
  * tab's path) and Copy for agent, one line that names the tab with its
  * version, how to show into it, and its `/go` link (server/pages.py).
  *
+ * A click moves the highlight at once, before the server answers, and the tab
+ * on screen spins while its model is on its way (`setLoading`): seconds for a
+ * large one, more from another machine.
+ *
  * The machine switch (js/machines.js) sits at the right end of the project
  * row, which is there for it even when no tabs are. On a page that shows
  * another machine's viewer (`machine`), the title and Copy for agent say so.
@@ -111,16 +115,18 @@ function copyText(text) {
  * @param send     (message) => void, a `U` status message to the server
  * @param onResize () => void, called when the strip's height changed
  * @param onCopy   (tab) => void, a Ctrl+click on `tab` (an entry of the `tabs` message's `tabs`)
- * @param machine  the machine whose viewer the page shows, null for the one that served it
+ * @param machine  the machine whose viewer the page shows first, null for the one that served it
  * @param machines the machine switch's element, or null for none
- * @returns {handle(message), say(text), fit()}: takes a decoded `tabs` message; shows a notice for a few seconds;
- *   tells `onResize` of a new height after the machine switch changed
+ * @returns {handle(message), say(text), fit(), setLoading(loading), setMachine(name)}: takes a decoded `tabs`
+ *   message; shows a notice for a few seconds; tells `onResize` of a new height after the machine switch changed;
+ *   whether the tab on screen waits for its model; the machine whose tabs come next
  */
 export function createTabStrip({ element, send, onResize, onCopy = () => {}, machine = null, machines = null }) {
     let lastHeight = element.offsetHeight;
     // The last `tabs` message, drawn again when the page's own notice comes
     // or goes (`say`), and that notice: what a Ctrl+click copied.
     let lastMessage = null;
+    let loading = false;
     let pageNotice = null;
     let pageNoticeTimer = null;
     let menu = null;
@@ -131,6 +137,18 @@ export function createTabStrip({ element, send, onResize, onCopy = () => {}, mac
 
     function act(action, fields) {
         send({ command: "tab", text: { action, ...fields } });
+    }
+
+    /** Put the tab `id` on screen, and on the strip already; the `tabs` message that answers has the last word. */
+    function select(id) {
+        act("select", { id });
+        const tab = lastMessage.tabs.find((entry) => entry.id === id);
+        if (tab === undefined || id === lastMessage.active) return;
+        const projects = (lastMessage.projects ?? []).map((project) => ({
+            ...project,
+            active: project.id === tab.project
+        }));
+        handle({ ...lastMessage, active: id, projects, title: tab.title });
     }
 
     function button(className, text, title, onClick) {
@@ -478,7 +496,7 @@ export function createTabStrip({ element, send, onResize, onCopy = () => {}, mac
                     if (copying(event)) {
                         const tab = message.tabs.find((entry) => entry.id === project.tab);
                         if (tab !== undefined) onCopy(tab);
-                    } else if (!project.active) act("select", { id: project.tab });
+                    } else if (!project.active) select(project.tab);
                 });
                 if (project.active) item.classList.add("ocp-project-active");
                 if (project.pin) item.append(pinBadge(project.pin));
@@ -511,6 +529,12 @@ export function createTabStrip({ element, send, onResize, onCopy = () => {}, mac
                 (tab.pin ? "unpin from the comparison" : "pin into the comparison") +
                 "\nCtrl+click: copy its pose and view onto the tab on screen";
             item.title = (tab.error ? `${tab.title}\n${tab.error}` : tab.title) + `\n${hint}`;
+            if (loading && tab.id === message.active) {
+                const spinner = document.createElement("span");
+                spinner.className = "ocp-tab-loading";
+                spinner.title = "Loading the model";
+                item.append(spinner);
+            }
             const label = document.createElement("span");
             label.className = "ocp-tab-label";
             label.textContent = tab.label;
@@ -521,7 +545,8 @@ export function createTabStrip({ element, send, onResize, onCopy = () => {}, mac
             item.append(button("ocp-tab-close", "×", "Close", () => act("close", { id: tab.id })));
             item.addEventListener("click", (event) => {
                 if (copying(event)) onCopy(tab);
-                else act(event.shiftKey ? "pin" : "select", { id: tab.id });
+                else if (event.shiftKey) act("pin", { id: tab.id });
+                else select(tab.id);
             });
             // Middle click closes, as in a browser
             item.addEventListener("auxclick", (event) => {
@@ -558,6 +583,15 @@ export function createTabStrip({ element, send, onResize, onCopy = () => {}, mac
         fit();
     }
 
+    function setLoading(now) {
+        loading = now;
+        if (lastMessage !== null) handle(lastMessage);
+    }
+
+    function setMachine(name) {
+        machine = name;
+    }
+
     function fit() {
         if (element.offsetHeight !== lastHeight) {
             lastHeight = element.offsetHeight;
@@ -573,5 +607,5 @@ export function createTabStrip({ element, send, onResize, onCopy = () => {}, mac
         element.append(row);
     }
 
-    return { handle, say, fit };
+    return { handle, say, fit, setLoading, setMachine };
 }
