@@ -558,3 +558,75 @@ def test_a_machine_that_does_not_answer_leaves_nothing_of_the_one_before(browser
     drawn(page, 2, timeout=1500)
     assert page.locator("#connection-warning").count() == 0
     page.close()
+
+
+# --- preload all ---------------------------------------------------------------------
+
+
+def test_preload_all_loads_every_tab_once_and_goes_away(browser, two, real_show, held):
+    here, desk, name = two
+    for scene, size in (("small", 2), ("middle", 4), ("large", 6)):
+        real_show(desk, scene, size)
+    keys = {scene: key_of(desk, scene) for scene in ("small", "middle", "large")}
+    held.keys.add(keys["middle"])
+    page = browser.new_page()
+    page.set_default_timeout(8000)
+    page.goto(f"{here.http}/viewer?spacemouse=0&machine={name}")
+    drawn(page, 6)
+    preload = page.locator(".ocp-tab-preload")
+    assert preload.text_content() == "preload all"
+    preload.click()
+    page.locator(".ocp-tab-preload", has_text="preloading 2/2").wait_for()
+    assert page.locator(".ocp-tab", has=page.locator(".ocp-tab-loading")).locator(".ocp-tab-label").text_content() == "middle"
+    # It goes on while the page shows this machine.
+    page.locator(".ocp-machine").first.click()
+    page.wait_for_function("document.querySelectorAll('.ocp-tab').length === 0")
+    held.go.set()
+    page.wait_for_timeout(500)
+    page.locator(".ocp-machine", has_text=name).click()
+    drawn(page, 6)
+    preload.wait_for(state="detached")
+    fetched = len(held.asked)
+    for scene, size in (("small", 2), ("middle", 4)):
+        page.locator(".ocp-tab", has_text=scene).click()
+        drawn(page, size, timeout=1500)
+    assert len(held.asked) == fetched and sorted(set(held.asked)) == sorted(keys.values())
+    # Tabs shown anew while the page shows this machine: the one on screen there
+    # loads by itself on the way back, the other one brings the button back.
+    page.locator(".ocp-machine").first.click()
+    page.wait_for_function("document.querySelectorAll('.ocp-tab').length === 0")
+    real_show(desk, "small", 3)
+    real_show(desk, "large", 7)
+    page.locator(".ocp-machine", has_text=name).click()
+    drawn(page, 7)
+    preload.wait_for()
+    preload.click()
+    preload.wait_for(state="detached")
+    page.close()
+
+
+def test_a_click_stops_preloading_after_the_model_on_its_way(browser, standalone, real_show, held):
+    r = standalone()
+    for scene, size in (("a", 2), ("b", 4), ("c", 5), ("d", 6)):
+        real_show(r, scene, size)
+    held.keys.add(key_of(r, "a"))
+    page = browser.new_page()
+    page.set_default_timeout(8000)
+    page.goto(f"{r.http}/viewer?spacemouse=0")
+    drawn(page, 6)
+    page.locator(".ocp-tab-preload").click()
+    page.locator(".ocp-tab-preload", has_text="preloading 1/3").click()
+    held.go.set()
+    page.locator(".ocp-tab-preload", has_text="preload all").wait_for()
+    assert set(held.asked) == {key_of(r, "d"), key_of(r, "a")}
+    # A click on a tab while it is preloaded shows it, and fetches it once.
+    held.go.clear()
+    held.keys.add(key_of(r, "b"))
+    page.locator(".ocp-tab-preload").click()
+    page.locator(".ocp-tab-loading").wait_for()
+    page.locator(".ocp-tab", has=page.locator(".ocp-tab-label", has_text="b")).click()
+    held.go.set()
+    drawn(page, 4)
+    page.locator(".ocp-tab-preload").wait_for(state="detached")
+    assert held.asked.count(key_of(r, "b")) == 1
+    page.close()

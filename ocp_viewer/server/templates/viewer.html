@@ -44,6 +44,7 @@ limitations under the License.
             import { createCompareBar, movesOf, splitOf } from "./static/js/compare-bar.js";
             import { createModelCache } from "./static/js/model-cache.js";
             import { createJointsPanel } from "./static/js/joints-panel.js";
+            import { createPreloader } from "./static/js/preload.js";
             import { createMachineSwitch, machineAddress } from "./static/js/machines.js";
 
             // The page is ocp-viewer-core's, the same one ocp_vscode's webview
@@ -243,7 +244,15 @@ limitations under the License.
                           onChange: () => tabStrip.fit(),
                           onSelect: (name) => showMachine(name)
                       });
+            const preloader = createPreloader({
+                has: (key) => models.has(key),
+                load: (key, from) => fetchModel(key, from, { spare: true }),
+                toDisk: (key, from) => fetchToDisk(key, from),
+                onChange: () => tabStrip.redraw(),
+                say: (text) => tabStrip.say(text)
+            });
             const tabStrip = createTabStrip({
+                preloader,
                 element: tabsElement,
                 machine,
                 machines: machineSwitch?.element ?? null,
@@ -464,36 +473,60 @@ limitations under the License.
             // the websocket, where every later message, a click's answer
             // included, would wait behind them; and to the end, also when
             // Felix has clicked on: the next click back draws it at once.
-            const fetching = new Set();
-            async function fetchModel(key) {
-                if (fetching.has(key)) return;
-                fetching.add(key);
-                const from = machine;
+            const fetching = new Map();
+            const modelAddress = (key, from) =>
+                "/model?" + new URLSearchParams(from === null ? { key } : { key, machine: from });
+
+            /**
+             * Fetch the model `key` of the machine `from`, or join its fetch
+             * going on: "kept", "full" when it was `spare` (preloaded) and
+             * there was no room for it, or "failed".
+             */
+            function fetchModel(key, from = machine, { spare = false } = {}) {
+                let going = fetching.get(key);
+                if (going === undefined) {
+                    going = { wanted: false };
+                    going.done = fetchNow(key, from, going).finally(() => fetching.delete(key));
+                    fetching.set(key, going);
+                }
+                // A click on a tab being preloaded makes its model a wanted one.
+                if (!spare) going.wanted = true;
+                return going.done;
+            }
+            async function fetchNow(key, from, going) {
                 try {
-                    const query = from === null ? { key } : { key, machine: from };
-                    const response = await fetch("/model?" + new URLSearchParams(query));
+                    const response = await fetch(modelAddress(key, from));
                     if (response.ok) {
                         const text = await response.text();
-                        models.arrived(key, JSON.parse(text), text.length);
-                    } else if (response.status === 410) {
+                        models.arrived(key, JSON.parse(text), text.length, { spare: !going.wanted });
+                        return models.has(key) ? "kept" : "full";
+                    }
+                    if (response.status === 410) {
                         models.gone(key);
-                    } else {
-                        // 404: a server older than `/model`, this one or the
-                        // other machine's, sends it over the websocket. The
-                        // rest too: the websocket says what is wrong.
-                        askOnSocket(key, from);
+                        return "failed";
                     }
                 } catch (error) {
                     console.error("Fetching a model failed:", error);
-                    askOnSocket(key, from);
-                } finally {
-                    fetching.delete(key);
                 }
+                // 404: a server older than `/model`, this one or the other
+                // machine's, sends it over the websocket. The rest too: the
+                // websocket says what is wrong. Not for a preload, which
+                // would hold up the clicks there.
+                if (going.wanted && from === machine) {
+                    models.askedOnSocket(key);
+                    comms.sendStatus({ command: "model", text: { key } });
+                }
+                return "failed";
             }
-            function askOnSocket(key, from) {
-                if (from !== machine) return;
-                models.askedOnSocket(key);
-                comms.sendStatus({ command: "model", text: { key } });
+
+            /** Have this machine's server keep the model `key` of the machine `from` on disk; the page takes none of it. */
+            async function fetchToDisk(key, from) {
+                try {
+                    const response = await fetch(modelAddress(key, from));
+                    await response.body?.cancel();
+                } catch (error) {
+                    console.error("Fetching a model to disk failed:", error);
+                }
             }
 
             // The models this page keeps, for version steps and switches back
@@ -502,7 +535,7 @@ limitations under the License.
             // ten large assemblies.
             const models = createModelCache({
                 budget: 1.5e9,
-                request: fetchModel,
+                request: (key) => fetchModel(key),
                 onWaiting: (waiting) => tabStrip.setLoading(waiting),
                 // A model's render and the zoom, theme and resize the core
                 // applies after it paint once (Viewer.batchUpdates). Only

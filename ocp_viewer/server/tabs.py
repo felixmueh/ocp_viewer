@@ -828,6 +828,9 @@ class Tabs:
                         for index, version in enumerate(tab.versions)
                     ],
                     "version": tab.version_index,
+                    # The model a click on the tab shows, by the key the page
+                    # keeps it under, or null: what "preload all" fetches.
+                    "key": tab.scene.key,
                     "pin": self.pin_letter(tab.name),
                     "saved_poses": tab.saved_poses,
                     # Where the page's camera was when it last left the tab,

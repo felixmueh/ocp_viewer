@@ -162,3 +162,21 @@ def test_a_delivered_model_is_compacted_in_the_cache_too(page):
         }"""
     )
     assert result == [False, True]
+
+
+def test_a_preloaded_model_is_kept_where_there_is_room_and_takes_no_other_s_place(page):
+    result = page.evaluate(
+        """async () => {
+            const { createModelCache } = await import("/js/model-cache.js");
+            const drawn = [];
+            const cache = createModelCache({ budget: 2, request: () => {}, deliver: (m) => drawn.push(m.data.name) });
+            const model = (name) => ({ type: "data", data: { name }, config: {} });
+            for (const name of ["a", "b", "c"]) cache.arrived(name, model(name), 1, { spare: true });
+            const kept = cache.keys();
+            // One a click waits for is drawn and kept, preloaded or not.
+            cache.receive({ type: "model_ref", key: "c", config: {} });
+            cache.arrived("c", model("c"), 1, { spare: true });
+            return { kept, drawn, after: cache.keys() };
+        }"""
+    )
+    assert result == {"kept": ["a", "b"], "drawn": ["c"], "after": ["b", "c"]}

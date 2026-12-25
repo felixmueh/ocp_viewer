@@ -345,3 +345,16 @@
         transform: rotate(360deg);
     }
 }
+
+/* `preload all`, after the `+` */
+#ocp_tabs .ocp-tab-preload {
+    padding: 0 8px;
+    border-radius: 3px;
+    opacity: 0.6;
+    font-variant-numeric: tabular-nums;
+}
+
+#ocp_tabs .ocp-tab-preload:hover {
+    opacity: 1;
+    background: var(--ocp-tab-hover-bg);
+}

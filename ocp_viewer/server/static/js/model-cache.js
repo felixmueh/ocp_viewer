@@ -38,7 +38,7 @@
  * @param compact   (message) => void: called after a model was delivered, to
  *                  drop what the renderer no longer needs from it
  * @param onWaiting (waiting) => void: whether the model on its way is the picture the page owes, when that changes
- * @returns {receive(message, size), arrived(key, message, size), gone(key), reset(), askedOnSocket(key), waiting(),
+ * @returns {receive(message, size), arrived(key, message, size, {spare}), gone(key), reset(), askedOnSocket(key), waiting(),
  *   current(), has(key), keys()}
  */
 export function createModelCache({ budget, request, deliver, compact = () => {}, onWaiting = () => {} }) {
@@ -104,9 +104,18 @@ export function createModelCache({ budget, request, deliver, compact = () => {},
         while (waiting === null && queue.length > 0) handle(queue.shift());
     }
 
-    /** The model `key` is here: kept, and drawn if it is the one waited for; whether it was. */
-    function arrived(key, message, size = 1) {
+    /**
+     * The model `key` is here: kept, and drawn if it is the one waited for;
+     * whether it was. A `spare` one (preloaded, js/preload.js) nobody waits
+     * for is kept only where there is room: it takes no other's place.
+     */
+    function arrived(key, message, size = 1, { spare = false } = {}) {
         const wanted = waiting !== null && waiting.key === key;
+        if (spare && !wanted) {
+            let total = size;
+            for (const model of models.values()) total += model.size;
+            if (total > budget) return false;
+        }
         if (wanted) current = key;
         keep(key, message, size);
         if (!wanted) return false;

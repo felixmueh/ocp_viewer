@@ -521,7 +521,9 @@ def _model(viewer, ws, payload):
                 # The page keeps the model under its key, for a step back to it.
                 _to_browser(viewer, keyed(key), warn=False)
             relayed = relay and _to_browser(viewer, payload, warn=False)
-        if changed or (comparing and viewer.compare.describe(viewer.tabs) != toolbar):
+        # A model kept has a new key, which the strip names (`preload all`).
+        new_model = kept and isinstance(message, dict) and message.get("type") == "data"
+        if changed or new_model or (comparing and viewer.compare.describe(viewer.tabs) != toolbar):
             _to_browser(viewer, viewer.tabs_message(), warn=False)
         if kept or changed:
             viewer.store.save()

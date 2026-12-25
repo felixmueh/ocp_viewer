@@ -50,6 +50,10 @@
  * on screen spins while its model is on its way (`setLoading`): seconds for a
  * large one, more from another machine.
  *
+ * `preload all`, after the `+`, loads every tab's model before it is clicked
+ * (js/preload.js): there while a tab is not loaded, counting while it runs,
+ * when a click stops it.
+ *
  * The machine switch (js/machines.js) sits at the right end of the project
  * row, which is there for it even when no tabs are. On a page that shows
  * another machine's viewer (`machine`), the title and Copy for agent say so.
@@ -117,11 +121,12 @@ function copyText(text) {
  * @param onCopy   (tab) => void, a Ctrl+click on `tab` (an entry of the `tabs` message's `tabs`)
  * @param machine  the machine whose viewer the page shows first, null for the one that served it
  * @param machines the machine switch's element, or null for none
- * @returns {handle(message), say(text), fit(), setLoading(loading), setMachine(name)}: takes a decoded `tabs`
+ * @param preloader the tabs' preloader (js/preload.js), or null for none
+ * @returns {handle(message), say(text), fit(), setLoading(loading), setMachine(name), redraw()}: takes a decoded `tabs`
  *   message; shows a notice for a few seconds; tells `onResize` of a new height after the machine switch changed;
- *   whether the tab on screen waits for its model; the machine whose tabs come next
+ *   whether the tab on screen waits for its model; the machine whose tabs come next; what the preloader says changed
  */
-export function createTabStrip({ element, send, onResize, onCopy = () => {}, machine = null, machines = null }) {
+export function createTabStrip({ element, send, onResize, onCopy = () => {}, machine = null, machines = null, preloader = null }) {
     let lastHeight = element.offsetHeight;
     // The last `tabs` message, drawn again when the page's own notice comes
     // or goes (`say`), and that notice: what a Ctrl+click copied.
@@ -520,6 +525,7 @@ export function createTabStrip({ element, send, onResize, onCopy = () => {}, mac
         const tabRow = div("ocp-tab-row");
         const rowTabs = message.tabs.filter((tab) => current !== null && tab.project === current.id);
         const rowIds = () => rowTabs.map((tab) => tab.id);
+        const preload = preloader?.state(machine, message.tabs) ?? null;
         for (const tab of rowTabs) {
             const item = document.createElement("div");
             item.className = "ocp-tab" + (tab.id === message.active ? " ocp-tab-active" : "");
@@ -529,7 +535,8 @@ export function createTabStrip({ element, send, onResize, onCopy = () => {}, mac
                 (tab.pin ? "unpin from the comparison" : "pin into the comparison") +
                 "\nCtrl+click: copy its pose and view onto the tab on screen";
             item.title = (tab.error ? `${tab.title}\n${tab.error}` : tab.title) + `\n${hint}`;
-            if (loading && tab.id === message.active) {
+            const preloading = preload !== null && preload.run !== null && tab.key === preload.run.key;
+            if ((loading && tab.id === message.active) || preloading) {
                 const spinner = document.createElement("span");
                 spinner.className = "ocp-tab-loading";
                 spinner.title = "Loading the model";
@@ -578,14 +585,29 @@ export function createTabStrip({ element, send, onResize, onCopy = () => {}, mac
                 openMenu(event.currentTarget, recent, project, closedTabs)
             )
         );
+        if (preload !== null && (preload.run !== null || preload.missing > 0)) {
+            const { run, missing } = preload;
+            const text = run === null ? "preload all" : `preloading ${run.done + 1}/${run.total}`;
+            const title =
+                run === null
+                    ? `Load the models of all tabs now, in every project (${missing} not loaded yet)`
+                    : "Click to stop after this one";
+            tabRow.append(
+                button("ocp-tab-preload", text, title, () => preloader.toggle(machine, message.tabs, project))
+            );
+        }
         element.append(tabRow);
         document.title = machine === null ? message.title : `${message.title} (on ${machine})`;
         fit();
     }
 
+    function redraw() {
+        if (lastMessage !== null) handle(lastMessage);
+    }
+
     function setLoading(now) {
         loading = now;
-        if (lastMessage !== null) handle(lastMessage);
+        redraw();
     }
 
     function setMachine(name) {
@@ -607,5 +629,5 @@ export function createTabStrip({ element, send, onResize, onCopy = () => {}, mac
         element.append(row);
     }
 
-    return { handle, say, fit, setLoading, setMachine };
+    return { handle, say, fit, setLoading, setMachine, redraw };
 }
